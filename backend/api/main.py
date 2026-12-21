@@ -128,7 +128,11 @@ def login(payload: LoginRequest) -> LoginResponse:
 
     token = create_access_token(
         emp_id,
-        extra={"department": employee.get("department"), "role": employee.get("role_title")},
+        extra={
+            "department": employee.get("department"),
+            "role": employee.get("role_title"),
+            "is_admin": int(employee.get("is_admin") or 0),
+        },
     )
     return LoginResponse(
         access_token=token,
@@ -142,6 +146,7 @@ def login(payload: LoginRequest) -> LoginResponse:
             location=employee.get("location"),
             gender=employee.get("gender") or "other",
             is_support_agent=int(employee.get("is_support_agent") or 0),
+            is_admin=int(employee.get("is_admin") or 0),
         ),
     )
 
@@ -158,6 +163,7 @@ def auth_me(current_user: dict[str, Any] = Depends(get_current_user)) -> AuthUse
         location=current_user.get("location"),
         gender=current_user.get("gender") or "other",
         is_support_agent=int(current_user.get("is_support_agent") or 0),
+        is_admin=int(current_user.get("is_admin") or 0),
     )
 
 
@@ -196,6 +202,12 @@ def chat_turn(
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> ChatResponse:
     """Executes one conversational turn against the compiled LangGraph workflow."""
+    if current_user.get("is_admin"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin accounts are restricted to monitoring, tickets, and document polishing.",
+        )
+
     graph = _get_graph()
     config = {"configurable": {"thread_id": payload.thread_id}}
 
@@ -277,7 +289,7 @@ def get_tickets(
     unassigned_only: bool = Query(default=False),
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> list[dict[str, Any]]:
-    """Queries IT (CORPIT-*) and HR (CORPHR-*) tickets from SQLite."""
+    """Queries IT (CORPIT-*) and HR (CORPHR-*) tickets from SQLite. Admins see all; others see only tickets created by or assigned to them."""
     resolved_team = support_team
     if not resolved_team and project:
         proj_upper = project.strip().upper()
@@ -293,6 +305,12 @@ def get_tickets(
         support_team=resolved_team,
         unassigned_only=unassigned_only,
     )
+    if not current_user.get("is_admin"):
+        me = current_user["employee_id"]
+        tickets = [
+            t for t in tickets
+            if t.get("employee_id") == me or t.get("assigned_to") == me
+        ]
     if status:
         normalized_status = status.strip().lower()
         tickets = [
@@ -611,8 +629,9 @@ def get_daily_logs(
     employee_id: str | None = Query(default=None),
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> str:
-    """Exports today's structured log entries, optionally filtered by Employee ID."""
-    return read_daily_logs(settings.log_dir, employee_id_filter=employee_id or None)
+    """Exports today's structured log entries. Admins can view all or filter by employee_id."""
+    effective_filter = employee_id if current_user.get("is_admin") else current_user["employee_id"]
+    return read_daily_logs(settings.log_dir, employee_id_filter=effective_filter or None)
 
 
 @app.get("/api/v1/batch/status", tags=["Batch Worker"])
@@ -627,5 +646,10 @@ def get_batch_status(
 def trigger_batch_sweep(
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """Triggers an on-demand batch assignment sweep for unassigned Open tickets."""
+    """Triggers an on-demand batch assignment sweep for unassigned Open tickets (admin only)."""
+    if not current_user.get("is_admin"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin privileges required to trigger a batch sweep.",
+        )
     return run_batch_ticket_assignment()

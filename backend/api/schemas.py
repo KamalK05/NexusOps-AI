@@ -81,6 +81,7 @@ class AuthUser(BaseModel):
     location: str | None = None
     gender: str = "other"
     is_support_agent: int = 0
+    is_admin: int = 0
 
 
 class LoginResponse(BaseModel):

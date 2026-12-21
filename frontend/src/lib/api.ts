@@ -52,6 +52,7 @@ export interface AuthUser {
   location?: string | null
   gender: 'male' | 'female' | 'other' | string
   is_support_agent?: number
+  is_admin?: number
 }
 
 export interface LoginResponse {

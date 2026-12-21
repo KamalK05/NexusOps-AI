@@ -97,6 +97,8 @@ export default function App() {
   const [activeDoc, setActiveDoc] = useState<ActiveKbDoc | null>(null)
   const [threadId, setThreadId] = useState(() => createThreadId())
 
+  const isAdmin = Boolean(user?.is_admin)
+
   useEffect(() => {
     setOnUnauthorized(() => {
       setUser(null)
@@ -113,6 +115,12 @@ export default function App() {
 
     return () => setOnUnauthorized(null)
   }, [])
+
+  useEffect(() => {
+    if (user?.is_admin && tab === 'chat') {
+      setTab('tickets')
+    }
+  }, [user, tab])
 
   useEffect(() => {
     if (!user) return
@@ -177,7 +185,14 @@ export default function App() {
   }
 
   if (!user) {
-    return <LoginView onSuccess={(loggedInUser) => setUser(loggedInUser)} />
+    return (
+      <LoginView
+        onSuccess={(loggedInUser) => {
+          setUser(loggedInUser)
+          setTab(loggedInUser.is_admin ? 'tickets' : 'chat')
+        }}
+      />
+    )
   }
 
   return (
@@ -207,6 +222,11 @@ export default function App() {
                     {user.department}
                   </span>
                 )}
+                {isAdmin && (
+                  <span className="rounded-md bg-amber-500/20 border border-amber-500/30 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                    Admin
+                  </span>
+                )}
               </div>
             </div>
           </div>
@@ -224,14 +244,16 @@ export default function App() {
         </div>
 
         <nav className="space-y-1 flex-1">
-          <button
-            onClick={() => setTab('chat')}
-            className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm transition ${
-              tab === 'chat' ? 'bg-indigo-600 text-white' : 'text-slate-300 hover:bg-slate-800'
-            }`}
-          >
-            <Bot className="h-4 w-4" /> Ops Assistant
-          </button>
+          {!isAdmin && (
+            <button
+              onClick={() => setTab('chat')}
+              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm transition ${
+                tab === 'chat' ? 'bg-indigo-600 text-white' : 'text-slate-300 hover:bg-slate-800'
+              }`}
+            >
+              <Bot className="h-4 w-4" /> Ops Assistant
+            </button>
+          )}
           <button
             onClick={() => setTab('tickets')}
             className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm transition ${
@@ -283,14 +305,16 @@ export default function App() {
 
       {/* Main Content */}
       <main className="flex-1 flex flex-col min-w-0 h-screen overflow-hidden">
-        {tab === 'chat' && (
-          <ChatTab
-            threadId={threadId}
-            messages={messages}
-            setMessages={setMessages}
-            setSessionMetrics={setSessionMetrics}
-            onOpenKbDoc={openKbDoc}
-          />
+        {!isAdmin && (
+          <div className={tab === 'chat' ? 'flex-1 flex flex-col min-h-0' : 'hidden'}>
+            <ChatTab
+              threadId={threadId}
+              messages={messages}
+              setMessages={setMessages}
+              setSessionMetrics={setSessionMetrics}
+              onOpenKbDoc={openKbDoc}
+            />
+          </div>
         )}
 
         {tab === 'tickets' && <TicketsTab tickets={tickets} />}

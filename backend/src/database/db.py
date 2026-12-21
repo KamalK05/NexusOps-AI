@@ -29,10 +29,11 @@ SEED_EMPLOYEES = [
         "Engineering",
         "Senior Software Engineer",
         "Bengaluru",
-        0,
-        1,
-        None,
+        0,     # is_support_agent
+        1,     # is_working_today
+        None,  # jira_account_id
         "male",
+        0,     # is_admin
     ),
     (
         "EMP0002",
@@ -43,10 +44,11 @@ SEED_EMPLOYEES = [
         "HR",
         "HR Operations Specialist",
         "Bengaluru",
-        1,
-        1,
-        None,
+        1,     # is_support_agent
+        1,     # is_working_today
+        None,  # jira_account_id
         "female",
+        0,     # is_admin
     ),
     (
         "EMP0003",
@@ -57,10 +59,26 @@ SEED_EMPLOYEES = [
         "IT",
         "IT Systems Engineer",
         "Bengaluru",
-        1,
-        1,
-        None,
+        1,     # is_support_agent
+        1,     # is_working_today
+        None,  # jira_account_id
         "male",
+        0,     # is_admin
+    ),
+    (
+        "ADMIN001",
+        "System Admin",
+        "admin@nexusops.ai",
+        "+91-9876543200",
+        "Tower A, Prestige Tech Vista, Bellandur, Bengaluru, Karnataka 560103",
+        "Operations",
+        "Platform Administrator",
+        "Bengaluru",
+        0,     # is_support_agent
+        1,     # is_working_today
+        None,  # jira_account_id
+        "male",
+        1,     # is_admin
     ),
 ]
 
@@ -115,21 +133,24 @@ def _ensure_schema_columns(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE employees ADD COLUMN gender TEXT NOT NULL DEFAULT 'other'")
     if "password_hash" not in emp_cols:
         conn.execute("ALTER TABLE employees ADD COLUMN password_hash TEXT")
+    if "is_admin" not in emp_cols:
+        conn.execute("ALTER TABLE employees ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0")
 
     ticket_cols = {row["name"] for row in conn.execute("PRAGMA table_info(tickets)").fetchall()}
     if "jira_issue_key" not in ticket_cols:
         conn.execute("ALTER TABLE tickets ADD COLUMN jira_issue_key TEXT")
 
-    for emp_id, _name, _email, phone, addr, _dept, _role, _loc, _agent, _work, _jira, gender in SEED_EMPLOYEES:
+    for emp_id, _name, _email, phone, addr, _dept, _role, _loc, _agent, _work, _jira, gender, is_admin in SEED_EMPLOYEES:
         conn.execute(
             """
             UPDATE employees
             SET phone_number = CASE WHEN COALESCE(phone_number, '') = '' THEN ? ELSE phone_number END,
                 address = CASE WHEN COALESCE(address, '') = '' THEN ? ELSE address END,
-                gender = CASE WHEN COALESCE(gender, '') IN ('', 'other') THEN ? ELSE gender END
+                gender = CASE WHEN COALESCE(gender, '') IN ('', 'other') THEN ? ELSE gender END,
+                is_admin = ?
             WHERE employee_id = ?
             """,
-            (phone, addr, gender, emp_id),
+            (phone, addr, gender, is_admin, emp_id),
         )
 
     missing_pw = conn.execute(
@@ -161,7 +182,8 @@ def init_db(db_path: Path = settings.db_path) -> None:
                 is_working_today INTEGER NOT NULL DEFAULT 1,
                 jira_account_id TEXT,
                 gender TEXT NOT NULL DEFAULT 'other',
-                password_hash TEXT
+                password_hash TEXT,
+                is_admin INTEGER NOT NULL DEFAULT 0
             );
 
             CREATE TABLE IF NOT EXISTS tickets (
@@ -213,8 +235,8 @@ def init_db(db_path: Path = settings.db_path) -> None:
                 employee_id, full_name, email, phone_number, address,
                 department, role_title, location,
                 is_support_agent, is_working_today, jira_account_id,
-                gender, password_hash
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                gender, is_admin, password_hash
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             seed_rows,
         )
@@ -229,7 +251,7 @@ def get_employee(employee_id: str, db_path: Path = settings.db_path) -> dict[str
             """
             SELECT employee_id, full_name, email, phone_number, address,
                    department, role_title, location,
-                   is_support_agent, is_working_today, jira_account_id, gender
+                   is_support_agent, is_working_today, jira_account_id, gender, is_admin
             FROM employees WHERE UPPER(employee_id) = ?
             """,
             (employee_id.strip().upper(),),
@@ -246,7 +268,7 @@ def get_employee_for_auth(employee_id: str, db_path: Path = settings.db_path) ->
             """
             SELECT employee_id, full_name, email, phone_number, address,
                    department, role_title, location,
-                   is_support_agent, is_working_today, jira_account_id, gender, password_hash
+                   is_support_agent, is_working_today, jira_account_id, gender, is_admin, password_hash
             FROM employees WHERE UPPER(employee_id) = ?
             """,
             (employee_id.strip().upper(),),
@@ -261,7 +283,7 @@ def list_employees(db_path: Path = settings.db_path) -> list[dict[str, Any]]:
             """
             SELECT e.employee_id, e.full_name, e.email, e.phone_number, e.address,
                    e.department, e.role_title, e.location,
-                   e.is_support_agent, e.is_working_today, e.jira_account_id, e.gender,
+                   e.is_support_agent, e.is_working_today, e.jira_account_id, e.gender, e.is_admin,
                    COUNT(t.ticket_id) AS active_ticket_count
             FROM employees e
             LEFT JOIN tickets t
