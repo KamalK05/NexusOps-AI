@@ -88,7 +88,7 @@ export default function App() {
   const [messages, setMessages] = useState<ChatMsg[]>([
     {
       role: 'assistant',
-      content: 'Hi! Ask me about IT/HR policies, employee details, or create a support ticket.',
+      content: 'Hi! Ask me about IT/HR policies, employee details, create a support ticket or send an email.',
     },
   ])
   const [sessionMetrics, setSessionMetrics] = useState<SessionTurnMetric[]>([])
@@ -137,7 +137,7 @@ export default function App() {
     setMessages([
       {
         role: 'assistant',
-        content: 'Hi! Ask me about IT/HR policies, employee details, or create a support ticket.',
+        content: 'Hi! Ask me about IT/HR policies, employee details, create a support ticket or send an email.',
       },
     ])
     setSessionMetrics([])
@@ -298,6 +298,7 @@ export default function App() {
                   : 'Disabled'}
               </div>
               <div>Batch Worker: {health.embedded_batch_worker ? 'Running' : 'Off'}</div>
+              <div>Mail MCP:{' '} {health.mail_enabled === false ? 'Disabled' : health.mail_mcp_reachable ? health.smtp_configured ? 'Connected' : 'Unconfigured' : 'Offline'}</div>
             </div>
           )}
         </div>

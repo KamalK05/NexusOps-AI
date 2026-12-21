@@ -4,6 +4,7 @@ import json
 import re
 import time
 from typing import Any
+import difflib
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
@@ -23,6 +24,18 @@ _INFO_QUERY_PREFIX_RE = re.compile(
     r"|^\s*(?:what\s+(?:is|are)|how\s+(?:do|does|can|to)|tell\s+me\s+about|info(?:rmation)?\s+(?:on|about)|guide\s+(?:for|on))\b",
     re.IGNORECASE,
 )
+
+_ACTION_VERBS = {"mark", "move", "set", "change", "update", "close", "complete", "resolve", "finish"}
+_DONE_TARGETS = {"done", "closed", "close", "resolved", "resolve", "completed", "complete", "finished", "finish"}
+
+
+def _fuzzy_word_in(words: list[str], targets: set[str], cutoff: float = 0.78) -> bool:
+    for w in words:
+        if w in targets:
+            return True
+        if len(w) >= 4 and difflib.get_close_matches(w, targets, n=1, cutoff=cutoff):
+            return True
+    return False
 
 
 def _build_jira_description(
@@ -116,9 +129,13 @@ def _is_completion_request(text: str) -> bool:
         )
     ):
         return True
-    return bool(
-        re.search(r"\b(mark|move|set|change|update|close|complete)\b.*\b(done|closed|resolved|completed)\b", t)
-    )
+    if re.search(r"\b(mark|move|set|change|update|close|complete)\b.*\b(done|closed|resolved|completed)\b", t):
+        return True
+    # Fuzzy match for typos like "ddone", "dne", "clsoe", "ticekt", "reslove"
+    words = re.findall(r"[a-z]+", t)
+    if _fuzzy_word_in(words, _ACTION_VERBS) and _fuzzy_word_in(words, _DONE_TARGETS):
+        return True
+    return False
 
 
 def _is_informational_query(text: str) -> bool:

@@ -38,9 +38,12 @@ async function apiFetch(path: string, init: RequestInit = {}): Promise<Response>
 
 export interface HealthResponse {
   status: string
-  jira_configured: boolean
-  jira_enabled: boolean
-  embedded_batch_worker: boolean
+  jira_enabled?: boolean
+  jira_configured?: boolean
+  embedded_batch_worker?: boolean
+  mail_enabled?: boolean
+  mail_mcp_reachable?: boolean
+  smtp_configured?: boolean
 }
 
 export interface AuthUser {

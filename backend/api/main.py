@@ -1,10 +1,13 @@
 """FastAPI backend exposing the LangGraph agent, ticket/employee APIs, KB viewer, streaming HITL document polisher, logs, and batch sweeps."""
 
+import os
 import json
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
+import socket
 from typing import Any
+from urllib.parse import urlparse
 
 from fastapi import Body, Depends, FastAPI, File, Form, HTTPException, Query, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -102,16 +105,31 @@ def _get_graph():
         app.state.graph = graph
     return graph
 
+def _is_mail_mcp_reachable(timeout: float = 0.5) -> bool:
+    url = os.getenv("MAIL_MCP_URL", "http://127.0.0.1:8001")
+    parsed = urlparse(url if "://" in url else f"http://{url}")
+    host = parsed.hostname or "127.0.0.1"
+    port = parsed.port or 8001
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
 
 @app.get("/health", response_model=HealthResponse, tags=["System"])
 @app.get("/api/v1/health", response_model=HealthResponse, tags=["System"])
 def health_check() -> HealthResponse:
     """Returns API health and active integration flags (public for Docker/ALB health checks)."""
+    mail_enabled = os.getenv("MAIL_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
     return HealthResponse(
         status="ok",
         jira_configured=is_jira_configured(),
         jira_enabled=settings.jira_enabled,
         embedded_batch_worker=settings.enable_embedded_batch_worker,
+        mail_enabled=mail_enabled,
+        mail_mcp_reachable=_is_mail_mcp_reachable() if mail_enabled else False,
+        smtp_configured=bool(os.getenv("SMTP_USERNAME") and os.getenv("SMTP_PASSWORD")),
     )
 
 

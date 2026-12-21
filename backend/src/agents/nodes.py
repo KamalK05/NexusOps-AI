@@ -265,6 +265,20 @@ def agent_decision_node(state: AssistantState, config: RunnableConfig) -> dict[s
     ):
         pending_lookup = {}
 
+    # --- SAFETY NET: Recover pending completion if LLM asked for Yes/No ---
+    if not pending_comp and not is_post_tool_return:
+        asked_to_mark_done = (
+            ("confirm" in last_ai_lower or "would you like me to" in last_ai_lower)
+            and any(k in last_ai_lower for k in ("done", "close", "resolve", "complete"))
+        )
+        prev_tid = _extract_ticket_id(last_ai_text)
+        if asked_to_mark_done and prev_tid and _parse_yes_no(latest_text) is not None:
+            pending_comp = {
+                "stage": "awaiting_yes_no",
+                "ticket_id": prev_tid,
+                "confirmed_employee_id": emp_id,
+            }
+
     # --- FLOW A: Ticket Completion ('Done') ---
     if pending_comp:
         stage = pending_comp.get("stage")

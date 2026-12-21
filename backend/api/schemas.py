@@ -57,11 +57,13 @@ class AssignTicketRequest(BaseModel):
 
 class HealthResponse(BaseModel):
     """Service health and integration status payload."""
-
     status: str
-    jira_configured: bool
-    jira_enabled: bool
-    embedded_batch_worker: bool
+    jira_configured: bool = False
+    jira_enabled: bool = False
+    embedded_batch_worker: bool = False
+    mail_enabled: bool = False
+    mail_mcp_reachable: bool = False
+    smtp_configured: bool = False
 
 class LoginRequest(BaseModel):
     """Payload for authenticating with Employee ID and password."""

@@ -58,8 +58,7 @@ export default function ChatTab({
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages, sending])
 
-  async function handleSend(e: React.FormEvent) {
-    e.preventDefault()
+  async function submitMessage() {
     const text = input.trim()
     if (!text || sending) return
     setMessages((prev) => [...prev, { role: 'user', content: text }])
@@ -108,6 +107,33 @@ export default function ChatTab({
       ])
     } finally {
       setSending(false)
+    }
+  }
+
+  function handleSend(e: React.FormEvent) {
+    e.preventDefault()
+    void submitMessage()
+  }
+
+  function handleKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
+    // Shift + Space -> insert a newline at the cursor position
+    if (e.key === ' ' && e.shiftKey) {
+      e.preventDefault()
+      const el = e.currentTarget
+      const { selectionStart, selectionEnd, value } = el
+      const nextValue =
+        value.slice(0, selectionStart) + '\n' + value.slice(selectionEnd)
+      setInput(nextValue)
+      requestAnimationFrame(() => {
+        el.selectionStart = el.selectionEnd = selectionStart + 1
+      })
+      return
+    }
+
+    // Enter (without Shift) -> send message; Shift + Enter -> default newline
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault()
+      void submitMessage()
     }
   }
 
@@ -307,18 +333,20 @@ export default function ChatTab({
 
       <form
         onSubmit={handleSend}
-        className="p-4 bg-white border-t border-slate-200 flex gap-2 shrink-0"
+        className="p-4 bg-white border-t border-slate-200 flex items-end gap-2 shrink-0"
       >
-        <input
+        <textarea
+          rows={2}
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          placeholder="Ask about VPN policy, leave balance, or open a ticket..."
-          className="flex-1 rounded-xl border border-slate-300 px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+          onKeyDown={handleKeyDown}
+          placeholder="Ask about Policies, leave balance, open a ticket or send an email... (Shift+Space or Shift+Enter for new line)"
+          className="flex-1 resize-none rounded-xl border border-slate-300 px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
         />
         <button
           type="submit"
           disabled={sending}
-          className="bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white px-4 py-2.5 rounded-xl flex items-center gap-2 text-sm font-medium"
+          className="bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white px-4 py-2.5 rounded-xl flex items-center gap-2 text-sm font-medium shrink-0"
         >
           <Send className="h-4 w-4" /> Send
         </button>
