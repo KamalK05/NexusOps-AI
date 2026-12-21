@@ -1,0 +1,38 @@
+# Git & OS
+.git
+.gitignore
+.DS_Store
+__MACOSX
+
+# Python & virtualenvs
+.venv
+venv
+**/__pycache__
+*.py[cod]
+.pytest_cache
+
+# Frontend build artifacts & deps
+frontend/node_modules
+frontend/dist
+frontend/.vite
+
+# Runtime data & secrets (mounted via Docker volumes / EFS at runtime)
+.env
+.env.*
+!.env.example
+backend/.env
+backend/.env.*
+!backend/.env.example
+data/chroma_db
+data/sqlite-db
+logs/*
+backend/data/chroma_db
+backend/data/sqlite-db
+backend/logs/*
+
+# Docs & tests
+docs/
+tests/
+evals/
+sample_docs/
+*.md

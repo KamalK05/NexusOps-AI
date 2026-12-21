@@ -1,0 +1,109 @@
+"""LangChain tool for user-initiated employee-to-employee emails via the mail MCP sidecar."""
+
+import json
+import time
+from langchain_core.tools import tool
+from pydantic import BaseModel, Field
+
+from src.client.mail_mcp_client import send_email_sync
+from src.config.config import settings
+from src.database.db import get_employee
+from src.logging.logger import get_logger
+
+logger = get_logger("it_ops.tools.email", settings.log_dir, settings.log_level)
+
+
+class SendEmployeeEmailInput(BaseModel):
+    sender_employee_id: str = Field(..., description="Verified sender Employee ID such as EMP0001")
+    recipient_employee_id: str = Field(..., description="Verified recipient Employee ID such as EMP0002")
+    subject: str = Field(..., min_length=2, max_length=160, description="Email subject line")
+    body: str = Field(..., min_length=2, max_length=4000, description="Email body / description")
+
+
+@tool("send_employee_email", args_schema=SendEmployeeEmailInput)
+def send_employee_email_tool(
+    sender_employee_id: str,
+    recipient_employee_id: str,
+    subject: str,
+    body: str,
+) -> str:
+    """Sends an email from one verified employee to another via the nexusops-mail-mcp sidecar."""
+    t0 = time.perf_counter()
+    clean_sender = sender_employee_id.strip().upper()
+    clean_recipient = recipient_employee_id.strip().upper()
+
+    logger.info(
+        "Tool call started: send_employee_email",
+        extra={
+            "employee_id": clean_sender,
+            "recipient_employee_id": clean_recipient,
+            "tool": "send_employee_email",
+            "tool_args": {
+                "sender_employee_id": clean_sender,
+                "recipient_employee_id": clean_recipient,
+                "subject": subject,
+            },
+        },
+    )
+
+    try:
+        sender = get_employee(clean_sender)
+        if not sender or not sender.get("email"):
+            return json.dumps({
+                "sent": False,
+                "reason": "invalid_sender",
+                "message": f"Sender Employee ID '{clean_sender}' was not found or has no email on file.",
+            })
+
+        recipient = get_employee(clean_recipient)
+        if not recipient or not recipient.get("email"):
+            return json.dumps({
+                "sent": False,
+                "reason": "invalid_recipient",
+                "message": f"Recipient Employee ID '{clean_recipient}' was not found or has no email on file.",
+            })
+
+        formatted_body = (
+            f"{body.strip()}\n\n"
+            f"---\n"
+            f"Sent via NexusOps on behalf of {sender.get('full_name', clean_sender)} ({clean_sender})"
+        )
+
+        result = send_email_sync(
+            to_email=recipient["email"],
+            subject=subject.strip(),
+            body_text=formatted_body,
+            reply_to=sender["email"],
+        )
+
+        latency_ms = round((time.perf_counter() - t0) * 1000, 2)
+        is_sent = result.get("sent") in (True, "scheduled")
+        logger.info(
+            "Tool call completed: send_employee_email",
+            extra={
+                "employee_id": clean_sender,
+                "recipient_employee_id": clean_recipient,
+                "tool": "send_employee_email",
+                "tool_status": "success" if is_sent else "failed",
+                "latency_ms": latency_ms,
+            },
+        )
+        return json.dumps({
+            "sent": is_sent,
+            "from_employee": {"employee_id": clean_sender, "name": sender.get("full_name"), "email": sender["email"]},
+            "to_employee": {"employee_id": clean_recipient, "name": recipient.get("full_name"), "email": recipient["email"]},
+            "subject": subject.strip(),
+            "mcp_result": result,
+            "message": (
+                f"Email sent to {recipient.get('full_name', clean_recipient)} ({recipient['email']})."
+                if is_sent
+                else f"Failed to send email: {result.get('error') or result.get('reason', 'Unknown error')}"
+            ),
+        })
+    except Exception as exc:
+        logger.error(
+            "Tool call failed: send_employee_email",
+            extra={"employee_id": clean_sender, "tool": "send_employee_email", "error": str(exc)},
+            exc_info=True,
+        )
+        return json.dumps({"sent": False, "error": f"Email sending failed: {exc}"})
