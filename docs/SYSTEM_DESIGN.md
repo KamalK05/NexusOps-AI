@@ -1,4 +1,4 @@
-# System Design Specification — NexusOps
+# System Design Specification — NexusOps-AI
 
 ## 1. Architectural Overview
 
