@@ -1,6 +1,7 @@
 """LangGraph node implementations for context loading, decision routing, and tool event recording."""
 
 import json
+import os
 import time
 from typing import Any
 
@@ -42,6 +43,7 @@ from src.tools import (
     infer_support_team,
     is_vague_ticket_request,
     polish_issue_summary,
+    send_employee_email_tool,
     synthesize_ticket_fields,
 )
 
@@ -333,6 +335,54 @@ def agent_decision_node(state: AssistantState, config: RunnableConfig) -> dict[s
                     "tool_call_id": f"comp-{int(time.time() * 1000)}",
                     "payload": parsed,
                 })
+
+                # --- Notify creator & assignee via email when marked Done ---
+                mail_enabled = os.getenv("MAIL_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
+                if parsed.get("completed") and mail_enabled:
+                    tk_info = pending_comp.get("ticket_summary") or {}
+                    if not tk_info:
+                        matches = lookup_tickets(ticket_id=pending_comp["ticket_id"])
+                        tk_info = matches[0] if matches else {}
+                    creator_id = tk_info.get("employee_id")
+                    assignee_id = tk_info.get("assigned_to")
+                    recipient_emails: list[str] = []
+                    for rid in {str(creator_id or "").strip(), str(assignee_id or "").strip()} - {""}:
+                        emp_rec = get_employee(rid)
+                        if emp_rec and emp_rec.get("email"):
+                            recipient_emails.append(emp_rec["email"])
+
+                    if recipient_emails:
+                        subject = f"Ticket {pending_comp['ticket_id']} Marked as Done"
+                        body = (
+                            f"Hello,\n\n"
+                            f"Ticket {pending_comp['ticket_id']} ({tk_info.get('subject') or 'Support Ticket'}) "
+                            f"has been marked as Done by {confirmed_emp}.\n\n"
+                            f"Regards,\nNexusOps Assistant"
+                        )
+                        try:
+                            send_employee_email_tool.invoke({
+                                "to": recipient_emails,
+                                "subject": subject,
+                                "body": body,
+                            })
+                            steps = _append_step(
+                                steps,
+                                "send_employee_email",
+                                f"Notified {', '.join(recipient_emails)} about {pending_comp['ticket_id']} completion",
+                                confirmed_emp,
+                            )
+                        except Exception as mail_exc:
+                            logger.warning(
+                                "Failed to send completion email",
+                                extra={"ticket_id": pending_comp["ticket_id"], "error": str(mail_exc)},
+                            )
+                            steps = _append_step(
+                                steps,
+                                "send_employee_email",
+                                f"Email notification failed: {mail_exc}",
+                                confirmed_emp,
+                            )
+
                 step_detail = (
                     f"Moved {pending_comp['ticket_id']} to Done"
                     if parsed.get("completed")

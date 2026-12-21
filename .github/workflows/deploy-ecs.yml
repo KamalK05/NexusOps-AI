@@ -1,0 +1,73 @@
+name: Build and Deploy NexusOps to ECS
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+env:
+  AWS_REGION: us-east-1
+  ECS_CLUSTER: nexusops-cluster
+  API_SERVICE: nexusops-api-service-1
+  UI_SERVICE: nexusops-ui-service
+  API_ECR_REPO: nexusops-api
+  UI_ECR_REPO: nexusops-ui
+
+jobs:
+  build-and-deploy:
+    name: Build, Push to ECR & Deploy ECS
+    runs-on: ubuntu-latest
+
+    permissions:
+      id-token: write
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build, tag, and push nexusops-api
+        env:
+          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+        run: |
+          TAG="${GITHUB_SHA::7}"
+          docker build -t "${REGISTRY}/${API_ECR_REPO}:latest" -t "${REGISTRY}/${API_ECR_REPO}:${TAG}" -f backend/Dockerfile .
+          docker push "${REGISTRY}/${API_ECR_REPO}:latest"
+          docker push "${REGISTRY}/${API_ECR_REPO}:${TAG}"
+
+      - name: Build, tag, and push nexusops-ui
+        env:
+          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+        run: |
+          TAG="${GITHUB_SHA::7}"
+          docker build -t "${REGISTRY}/${UI_ECR_REPO}:latest" -t "${REGISTRY}/${UI_ECR_REPO}:${TAG}" -f frontend/Dockerfile frontend
+          docker push "${REGISTRY}/${UI_ECR_REPO}:latest"
+          docker push "${REGISTRY}/${UI_ECR_REPO}:${TAG}"
+
+      - name: Force new ECS deployment for nexusops-api
+        run: |
+          aws ecs update-service \
+            --cluster "${ECS_CLUSTER}" \
+            --service "${API_SERVICE}" \
+            --force-new-deployment \
+            --region "${AWS_REGION}"
+
+      - name: Force new ECS deployment for nexusops-ui
+        run: |
+          aws ecs update-service \
+            --cluster "${ECS_CLUSTER}" \
+            --service "${UI_SERVICE}" \
+            --force-new-deployment \
+            --region "${AWS_REGION}"
