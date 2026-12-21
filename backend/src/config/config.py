@@ -143,4 +143,5 @@ class Settings(BaseModel):
         self.configure_langsmith()
 
 
+
 settings = Settings()
