@@ -441,7 +441,20 @@ def complete_ticket_tool(ticket_id: str, employee_id: str) -> str:
         subject = f"[{updated['ticket_id']}] Ticket Completed: {updated.get('subject', 'Support Request')}"
 
         for recipient_id in recipient_ids:
-            recipient_emp = get_employee(recipient_id)
+            try:
+                recipient_emp = get_employee(recipient_id)
+            except Exception as db_exc:
+                logger.warning(
+                    "Skipping completion email; employee lookup failed",
+                    extra={
+                        "ticket_id": updated["ticket_id"],
+                        "recipient_employee_id": recipient_id,
+                        "error": str(db_exc),
+                        "tool": "complete_ticket",
+                    },
+                )
+                continue
+
             recipient_email = (recipient_emp or {}).get("email", "").strip()
             if not recipient_email or recipient_email.lower() in seen_emails:
                 continue
