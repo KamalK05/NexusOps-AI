@@ -40,6 +40,7 @@ interface ChatTabProps {
   setMessages: React.Dispatch<React.SetStateAction<ChatMsg[]>>
   setSessionMetrics: React.Dispatch<React.SetStateAction<SessionTurnMetric[]>>
   onOpenKbDoc: (hrefOrPath: string) => void
+  onOpenTicket?: () => void
 }
 
 export default function ChatTab({
@@ -48,17 +49,36 @@ export default function ChatTab({
   setMessages,
   setSessionMetrics,
   onOpenKbDoc,
+  onOpenTicket,
 }: ChatTabProps) {
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
   const [expandedTrace, setExpandedTrace] = useState<Record<number, boolean>>({})
   const chatEndRef = useRef<HTMLDivElement | null>(null)
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null)
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages, sending])
 
-  async function submitMessage() {
+  useEffect(() => {
+    const el = textareaRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    if (input) {
+      el.style.height = `${Math.min(el.scrollHeight, 200)}px`
+    }
+  }, [input])
+
+  function handleKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault()
+      handleSend(e as unknown as React.FormEvent)
+    }
+  }
+
+  async function handleSend(e: React.FormEvent) {
+    e.preventDefault()
     const text = input.trim()
     if (!text || sending) return
     setMessages((prev) => [...prev, { role: 'user', content: text }])
@@ -110,33 +130,6 @@ export default function ChatTab({
     }
   }
 
-  function handleSend(e: React.FormEvent) {
-    e.preventDefault()
-    void submitMessage()
-  }
-
-  function handleKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
-    // Shift + Space -> insert a newline at the cursor position
-    if (e.key === ' ' && e.shiftKey) {
-      e.preventDefault()
-      const el = e.currentTarget
-      const { selectionStart, selectionEnd, value } = el
-      const nextValue =
-        value.slice(0, selectionStart) + '\n' + value.slice(selectionEnd)
-      setInput(nextValue)
-      requestAnimationFrame(() => {
-        el.selectionStart = el.selectionEnd = selectionStart + 1
-      })
-      return
-    }
-
-    // Enter (without Shift) -> send message; Shift + Enter -> default newline
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault()
-      void submitMessage()
-    }
-  }
-
   return (
     <div className="flex-1 flex flex-col h-full min-h-0">
       <header className="px-6 py-4 bg-white border-b border-slate-200 flex items-center justify-between shrink-0">
@@ -183,6 +176,17 @@ export default function ChatTab({
                                 <button
                                   type="button"
                                   onClick={() => onOpenKbDoc(url)}
+                                  className="inline-flex items-center text-indigo-600 hover:text-indigo-800 underline underline-offset-2 font-medium"
+                                >
+                                  {children}
+                                </button>
+                              )
+                            }
+                            if (url.includes('tab=tickets') && onOpenTicket) {
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenTicket()}
                                   className="inline-flex items-center text-indigo-600 hover:text-indigo-800 underline underline-offset-2 font-medium"
                                 >
                                   {children}
@@ -336,12 +340,13 @@ export default function ChatTab({
         className="p-4 bg-white border-t border-slate-200 flex items-end gap-2 shrink-0"
       >
         <textarea
-          rows={2}
+          ref={textareaRef}
+          rows={1}
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder="Ask about Policies, leave balance, open a ticket or send an email... (Shift+Space or Shift+Enter for new line)"
-          className="flex-1 resize-none rounded-xl border border-slate-300 px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+          placeholder="Ask about VPN policy, leave balance, or open a ticket..."
+          className="flex-1 resize-none overflow-y-auto min-h-[42px] max-h-[200px] rounded-xl border border-slate-300 px-4 py-2.5 text-sm leading-relaxed focus:outline-none focus:ring-2 focus:ring-indigo-500"
         />
         <button
           type="submit"

@@ -37,7 +37,7 @@
 | :--- | :--- | :--- |
 | **Presentation** | `frontend/src/App.tsx`, `frontend/src/components/{LoginView,ChatTab,TicketsTab,PolisherTab,LogsTab,KbDocDrawer,ObservabilityDashboard}.tsx`, `frontend/src/lib/api.ts` | Renders auth view, modular tab dashboards, slide-over KB policy viewer, Recharts observability analytics, and streams live workflow events over HTTP. |
 | **API Gateway** | `backend/api/main.py`, `backend/api/schemas.py` | Validates request/response contracts, manages app lifespan startup, and streams NDJSON updates. |
-| **Orchestration** | `backend/src/agents/`, `backend/src/tools/`, `backend/src/workflows/` | Executes stateful LangGraph workflows with checkpointing, memory compression, modular tool packages, and HITL interrupts. |
+| **Orchestration** | `backend/src/agents/` (incl. `flows/`), `backend/src/tools/`, `backend/src/workflows/` | Executes stateful LangGraph workflows with checkpointing, memory compression, modular deterministic flow handlers, tool packages, and HITL interrupts. |
 | **External Clients** | `backend/src/client/jira_client.py`, `backend/src/client/mail_mcp_client.py` | Encapsulates outbound Jira Cloud REST API calls/transitions and communication with the Mail MCP Server. |
 | **Background Jobs** | `backend/src/batch/batch_assigner.py`, `backend/src/batch/worker.py` | Periodically routes unassigned `Open` tickets to working specialists with the lowest workload. |
 | **Knowledge & DB** | `backend/src/knowledge/`, `backend/src/database/db.py` | Manages relational persistence in SQLite and hybrid vector + lexical search over Markdown policies. |
@@ -52,7 +52,13 @@
 
 The main assistant is organized into a modular package with a backward-compatible re-export shim at `backend/src/graph.py`:
 * `main_graph.py` — Wires the `StateGraph` and SQLite checkpointer (`build_assistant_graph`, `create_sqlite_checkpointer`).
-* `nodes.py` — Implements `context_and_intent_node`, `agent_decision_node`, and `record_tool_events_node`.
+* `nodes.py` — Thin orchestrator exporting `context_and_intent_node`, `agent_decision_node`, and `record_tool_events_node`; delegates deterministic flows to `flows/`.
+* `flows/` — Modular deterministic workflow handlers:
+  * `guards.py` — Mail MCP disabled gate (`settings.mail_enabled`), email-flow detection, and stale pending-state cleanup.
+  * `ticket_completion.py` — Verified ticket completion (`Done`) workflow.
+  * `ticket_lookup.py` — Assigned tickets lookup and employee profile lookup.
+  * `ticket_creation.py` — Guided escalation, direct ticket creation, and KB-first check (`kb_checked` loop guard).
+  * `kb_search.py` — Standalone hybrid KB search handler for issue and policy queries.
 * `helpers.py` — Intent classifiers, ID extractors, KB response formatting, step tracing, and history summarization.
 * `prompts/system_prompts.py` — Versioned `SYSTEM_PROMPT` and `SUMMARY_SYSTEM_PROMPT`.
 
@@ -61,10 +67,11 @@ The main assistant is organized into a modular package with a backward-compatibl
 * **Checkpointing:** Backed by `SqliteSaver` (`backend/data/sqlite-db/checkpoints.db`) keyed by `thread_id`, enabling multi-turn deterministic workflows without losing state across HTTP requests.
 * **Memory Compression:** Once conversation history exceeds `SUMMARIZE_THRESHOLD = 20` messages, older turns are incrementally compressed into `conversation_summary` while keeping the most recent `KEEP_RECENT_MESSAGES = 5` verbatim.
 * **Deterministic Guardrails:**
+  * **Mail MCP Gate & Isolation:** Blocks email workflows early when `MAIL_ENABLED=false` and prevents stale pending ticket/lookup states from hijacking active email turns.
   * **Employee Profile Isolation:** Queries for staff details route strictly to SQLite (`employee_lookup`) and bypass ChromaDB vector search.
   * **Assignee Privacy & Status Filtering:** "Tickets assigned to me" requires an explicit Employee ID, filters strictly by `assigned_to = <EMP_ID>`, preserves `initial_query` across turns, and deterministically applies status filters (`excluding Done`, `non-completed`, `open`, `In Progress`).
   * **Ticket Escalation Employee ID Switching:** While awaiting issue description (`awaiting_description`), users can supply a different Employee ID and the workflow explicitly confirms and persists the switch.
-  * **Completion Precondition:** Moving a ticket to `Done` verifies Employee ID association, requires current status `== "In Progress"`, and executes the JIRA transition before updating SQLite.
+  * **Completion Precondition & Notifications:** Moving a ticket to `Done` verifies Employee ID association, requires current status `== "In Progress"`, executes the JIRA transition before updating SQLite, and sends deduplicated completion emails via Mail MCP to both the creator and assignee (when `MAIL_ENABLED=true`).
 
 ### 2.2 Modular Tools & Clients (`backend/src/tools/`, `backend/src/client/`)
 
@@ -72,7 +79,8 @@ The main assistant is organized into a modular package with a backward-compatibl
 * `triage_helpers.py` — Keyword-based IT/HR & priority triage, vague-request detection, and LLM-powered subject/description synthesis.
 * `kb_tools.py` — `knowledge_search_tool` (`hybrid_kb_search`).
 * `employee_tools.py` — `employee_lookup_tool` (SQLite directory lookup).
-* `ticket_tools.py` — `ticket_lookup_tool`, `create_ticket_tool`, and `complete_ticket_tool` with Jira enrichment.
+* `ticket_tools.py` — `ticket_lookup_tool`, `create_ticket_tool`, and `complete_ticket_tool` with Jira enrichment and Mail MCP notifications (creation to creator; completion to both creator and assignee, deduplicated).
+* `email_tools.py` — `send_employee_email_tool` for user-initiated employee-to-employee emails via the Mail MCP sidecar.
 * `doc_tools.py` — `polish_document_tool` wrapper for the document refiner workflow.
 
 **Clients (`backend/src/client/`):**

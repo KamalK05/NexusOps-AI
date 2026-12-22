@@ -1,0 +1,93 @@
+"""Standalone hybrid KB search handler for issue and policy queries."""
+
+import time
+from typing import Any
+
+from langchain_core.messages import AIMessage
+
+from src.agents.helpers import (
+    _append_step,
+    _estimate_tokens,
+    _extract_ticket_id,
+    _format_kb_response,
+    _is_pure_policy_query,
+    _is_unresolved_issue_query,
+)
+from src.config.config import settings
+from src.knowledge.kb_ingestion import hybrid_kb_search
+
+
+def handle_kb_search(
+    *,
+    latest_text: str,
+    emp_id: str | None,
+    thread_id: str,
+    is_post_tool_return: bool,
+    is_email_flow_active: bool,
+    logger: Any,
+    steps: list[dict[str, Any]],
+    tool_events: list[dict[str, Any]],
+    token_log: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    if (
+        is_post_tool_return
+        or is_email_flow_active
+        or not (_is_unresolved_issue_query(latest_text) or _is_pure_policy_query(latest_text))
+        or _extract_ticket_id(latest_text)
+    ):
+        return None
+
+    is_issue = _is_unresolved_issue_query(latest_text)
+    t_kb = time.perf_counter()
+    articles = hybrid_kb_search(query=latest_text, top_k=3)
+    kb_latency_ms = round((time.perf_counter() - t_kb) * 1000, 2)
+    tool_events.append({
+        "tool_name": "knowledge_search",
+        "tool_call_id": f"kb-{int(time.time() * 1000)}",
+        "payload": {"found": len(articles) > 0, "retrieval_mode": "hybrid_cosine_bm25", "articles": articles},
+    })
+    logger.info(
+        "knowledge_search completed",
+        extra={
+            "employee_id": emp_id,
+            "thread_id": thread_id,
+            "node": "agent_decision",
+            "tool": "knowledge_search",
+            "latency_ms": kb_latency_ms,
+        },
+    )
+    steps = _append_step(steps, "knowledge_search", f"Retrieved {len(articles)} local KB guides", emp_id)
+
+    response_text = _format_kb_response(articles, offer_ticket=is_issue)
+    token_log.append({
+        "node": "deterministic_workflow",
+        "model": settings.openai_model,
+        "prompt_tokens": _estimate_tokens(latest_text),
+        "completion_tokens": _estimate_tokens(response_text),
+        "total_tokens": _estimate_tokens(latest_text) + _estimate_tokens(response_text),
+        "latency_ms": 0.0,
+    })
+
+    if is_issue:
+        return {
+            "messages": [AIMessage(content=response_text)],
+            "pending_escalation": {
+                "stage": "awaiting_yes_no",
+                "initial_query": latest_text,
+                "employee_id": emp_id,
+                "kb_checked": True,
+            },
+            "tool_events": tool_events[-25:],
+            "token_usage_log": token_log[-30:],
+            "flow_steps": steps,
+            "last_intent": "troubleshooting_yes_no_prompt",
+        }
+
+    return {
+        "messages": [AIMessage(content=response_text)],
+        "pending_escalation": None,
+        "tool_events": tool_events[-25:],
+        "token_usage_log": token_log[-30:],
+        "flow_steps": steps,
+        "last_intent": "policy_lookup_answered",
+    }

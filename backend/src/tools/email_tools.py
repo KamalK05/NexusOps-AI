@@ -63,8 +63,9 @@ def send_employee_email_tool(
                 "message": f"Recipient Employee ID '{clean_recipient}' was not found or has no email on file.",
             })
 
+        formal_body = _format_formal_email_body(body, sender)
         formatted_body = (
-            f"{body.strip()}\n\n"
+            f"{formal_body}\n\n"
             f"---\n"
             f"Sent via NexusOps on behalf of {sender.get('full_name', clean_sender)} ({clean_sender})"
         )
@@ -107,3 +108,30 @@ def send_employee_email_tool(
             exc_info=True,
         )
         return json.dumps({"sent": False, "error": f"Email sending failed: {exc}"})
+
+def _format_formal_email_body(body: str, sender_profile: dict | None) -> str:
+    """Wraps raw message text with a formal greeting and sender signature."""
+    clean_body = (body or "").strip()
+    sender = sender_profile or {}
+
+    name = (sender.get("full_name") or "").strip()
+    designation = (sender.get("role_title") or sender.get("designation") or "").strip()
+    phone = (sender.get("phone_number") or "").strip()
+
+    sig_lines = [line for line in (name, designation, phone) if line]
+    signature = "\n".join(sig_lines)
+
+    low = clean_body.lower()
+    has_greeting = low.startswith(("hello", "hi ", "hi,", "dear "))
+    has_signoff = any(m in low for m in ("\nregards,", "\nbest regards,", "\nthanks,", "\nsincerely,"))
+
+    parts: list[str] = []
+    if not has_greeting:
+        parts.append("Hello,")
+    parts.append(clean_body)
+    if not has_signoff and signature:
+        parts.append("")
+        parts.append("Regards,")
+        parts.append(signature)
+
+    return "\n".join(parts).strip()

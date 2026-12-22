@@ -24,7 +24,7 @@ Modern IT & HR teams juggle repetitive tickets, scattered runbooks, and messy in
 | 🎫 **Smart Ticket Triage & Jira Sync** | Classifies IT (`CORPIT-*`) & HR (`CORPHR-*`) requests, creates Jira Cloud issues, and keeps SQLite in two-phase sync. |
 | 🤖 **Automated Batch Dispatch** | Background worker assigns unassigned `Open` tickets to working specialists with the lowest active workload. |
 | 📚 **Hybrid Policy & Runbook Q&A** | Fuses **ChromaDB** cosine similarity with **BM25** lexical search, citing exact local Markdown policy anchors in a slide-over viewer. |
-| 📧 **Mail MCP Integration** | Standalone FastMCP Streamable HTTP server (`0.0.0.0:8001`) paired with `mail_mcp_client.py` for SMTP email dispatch. |
+| 📧 **Mail MCP Integration** | Standalone FastMCP Streamable HTTP server (`0.0.0.0:8001`) paired with `mail_mcp_client.py` for user-initiated emails and automated ticket creation/completion notifications. |
 | 📝 **HITL Document Polisher** | Streams a 6-node **Plan → Approve → Execute → Review → Judge → Grounding** pipeline for `.md`, `.txt`, and `.docx` files. |
 | 📊 **Observability & Analytics** | Visualizes tool usage, avg latency, prompt/completion tokens, estimated USD cost, and process/node breakdown with **Recharts**. |
 | 🛡️ **Enterprise Guardrails** | JWT authentication, reversible PII redaction, multi-provider LLM fallbacks (OpenAI → Gemini → Ollama), and `pybreaker` circuit breakers. |
@@ -133,7 +133,14 @@ NexusOps-AI/
 │   │   ├── agents/
 │   │   │   ├── __init__.py              # Re-exports build_assistant_graph & checkpointer
 │   │   │   ├── main_graph.py            # StateGraph wiring & SQLite checkpointer
-│   │   │   ├── nodes.py                 # Context, decision routing & tool event nodes
+│   │   │   ├── nodes.py                 # Thin orchestrator delegating flows to agents/flows/
+│   │   │   ├── flows/                   # Modular deterministic workflow handlers
+│   │   │   │   ├── __init__.py
+│   │   │   │   ├── guards.py            # Mail MCP gate & stale pending-state cleanup
+│   │   │   │   ├── ticket_completion.py # Verified ticket completion ('Done') flow
+│   │   │   │   ├── ticket_lookup.py     # Assigned tickets & employee lookup flows
+│   │   │   │   ├── ticket_creation.py   # Guided escalation, direct ticket & KB-first check
+│   │   │   │   └── kb_search.py         # Standalone hybrid KB search handler
 │   │   │   ├── helpers.py               # Intent classifiers, KB formatting & summarizer
 │   │   │   └── prompts/
 │   │   │       ├── __init__.py
@@ -147,7 +154,8 @@ NexusOps-AI/
 │   │   │   ├── triage_helpers.py        # Keyword triage & LLM subject/desc synthesis
 │   │   │   ├── kb_tools.py              # Hybrid KB search tool
 │   │   │   ├── employee_tools.py        # Employee directory lookup tool
-│   │   │   ├── ticket_tools.py          # Ticket lookup, create & Done transition tools
+│   │   │   ├── ticket_tools.py          # Ticket lookup, create & Done transition tools (+ Mail MCP alerts)
+│   │   │   ├── email_tools.py           # Employee-to-employee email tool (Mail MCP)
 │   │   │   └── doc_tools.py             # Document polisher tool
 │   │   ├── batch/
 │   │   │   ├── __init__.py
@@ -244,7 +252,7 @@ OLLAMA_MODEL=llama3.2
 
 # --- Jira Cloud Integration (optional; runs in local SQLite mode if unset) ---
 JIRA_ENABLED=false
-JIRA_BASE_URL=[https://your-domain.atlassian.net](https://your-domain.atlassian.net)
+JIRA_BASE_URL=https://your-domain.atlassian.net
 JIRA_EMAIL=you@company.com
 JIRA_API_TOKEN=your_jira_api_token
 JIRA_IT_PROJECT_KEY=CORPIT
@@ -272,7 +280,7 @@ SMTP_USERNAME=your-nexusops-bot@gmail.com
 SMTP_PASSWORD=your-16-char-app-password
 SMTP_FROM_NAME=NexusOps AI (No-Reply)
 SMTP_FROM_EMAIL=
-MAIL_MCP_URL=[http://127.0.0.1:8001/mcp](http://127.0.0.1:8001/mcp)
+MAIL_MCP_URL=http://127.0.0.1:8001/mcp
 
 # --- Observability (optional) ---
 LANGSMITH_TRACING=false
@@ -285,13 +293,13 @@ LANGSMITH_PROJECT=it-ops-assistant
 ### 2. Local Setup (FastAPI + Mail MCP + React)
 
 ```bash
-# Terminal 1: FastAPI backend ([http://127.0.0.1:8000](http://127.0.0.1:8000))
+# Terminal 1: FastAPI backend (http://127.0.0.1:8000)
 python -m venv .venv
 source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -r backend/requirements.txt
 PYTHONPATH=backend uvicorn api.main:app --reload --port 8000
 
-# Terminal 2 (optional): Mail MCP Server ([http://127.0.0.1:8001/mcp](http://127.0.0.1:8001/mcp))
+# Terminal 2 (optional): Mail MCP Server (http://127.0.0.1:8001/mcp)
 # Required only when MAIL_ENABLED=true
 source .venv/bin/activate   # Windows: .venv\Scripts\activate
 python backend/mail_mcp_server.py

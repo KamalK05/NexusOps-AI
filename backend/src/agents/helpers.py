@@ -241,6 +241,36 @@ def _sanitize_kb_body(raw_content: str) -> str:
         lines.append(s)
     return " ".join(lines)
 
+_STOPWORDS = {
+    "the", "and", "for", "with", "that", "this", "from", "have", "not", "are",
+    "but", "can", "will", "just", "my", "our", "your", "is", "it", "to", "in",
+    "on", "of", "a", "an", "i", "am", "issue", "problem", "error", "help",
+    "need", "want", "create", "ticket", "please", "facing", "getting",
+}
+
+
+def _filter_relevant_kb_articles(
+    query: str,
+    articles: list[dict[str, Any]],
+    min_hybrid_score: float = 0.45,
+) -> list[dict[str, Any]]:
+    """Filters hybrid_kb_search results using hybrid_score + keyword overlap."""
+    if not articles:
+        return []
+    q_tokens = {
+        w for w in re.findall(r"[a-z0-9]{3,}", (query or "").lower())
+        if w not in _STOPWORDS
+    }
+    relevant: list[dict[str, Any]] = []
+    for art in articles:
+        h_score = float(art.get("hybrid_score") or 0.0)
+        if h_score < min_hybrid_score:
+            continue
+        blob = f"{art.get('topic', '')} {art.get('section', '')} {art.get('content', '')}".lower()
+        if q_tokens and not any(tok in blob for tok in q_tokens):
+            continue
+        relevant.append(art)
+    return relevant
 
 def _format_kb_response(articles: list[dict[str, Any]], offer_ticket: bool) -> str:
     bullet_lines: list[str] = []
@@ -271,7 +301,7 @@ def _format_kb_response(articles: list[dict[str, Any]], offer_ticket: bool) -> s
         return (
             body
             + "\n\nIf the issue still persists and you need more troubleshooting or a support ticket created, "
-            "please reply **Yes** or **No**."
+            "please reply **YES** or **NO**."
         )
     return body
 

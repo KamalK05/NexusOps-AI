@@ -314,6 +314,7 @@ export default function App() {
               setMessages={setMessages}
               setSessionMetrics={setSessionMetrics}
               onOpenKbDoc={openKbDoc}
+              onOpenTicket={() => setTab('tickets')}
             />
           </div>
         )}

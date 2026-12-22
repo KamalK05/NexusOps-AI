@@ -30,7 +30,7 @@ from src.tools.triage_helpers import (
     infer_support_team,
     polish_issue_summary,
 )
-from src.client.mail_mcp_client import notify_ticket_created
+from src.client.mail_mcp_client import notify_ticket_created, send_email_sync
 
 logger = get_logger("it_ops.tools.ticket", settings.log_dir, settings.log_level)
 
@@ -264,10 +264,42 @@ def create_ticket_tool(
 
         # Notify the creator via the mail MCP sidecar (non-blocking / fail-safe)
         if settings.mail_enabled and emp_record.get("email"):
-            notify_ticket_created(
-                creator_email=emp_record["email"],
-                creator_name=emp_record.get("full_name", emp_record["employee_id"]),
-                ticket=ticket,
+            try:
+                notify_res = notify_ticket_created(
+                    creator_email=emp_record["email"],
+                    creator_name=emp_record.get("full_name", emp_record["employee_id"]),
+                    ticket=ticket,
+                )
+                notify_ok = isinstance(notify_res, dict) and notify_res.get("sent") in (True, "scheduled")
+                log_fn = logger.info if notify_ok else logger.warning
+                log_fn(
+                    "Ticket creation Mail MCP result",
+                    extra={
+                        "ticket_id": ticket["ticket_id"],
+                        "recipient_email": emp_record["email"],
+                        "mail_result": notify_res,
+                        "tool": "create_ticket",
+                    },
+                )
+            except Exception as mail_exc:
+                logger.warning(
+                    "Failed to send ticket creation email",
+                    extra={
+                        "ticket_id": ticket["ticket_id"],
+                        "recipient_email": emp_record["email"],
+                        "error": str(mail_exc),
+                        "tool": "create_ticket",
+                    },
+                )
+        else:
+            logger.info(
+                "Skipped ticket creation email",
+                extra={
+                    "ticket_id": ticket["ticket_id"],
+                    "mail_enabled": settings.mail_enabled,
+                    "has_email": bool(emp_record.get("email")),
+                    "tool": "create_ticket",
+                },
             )
 
         latency_ms = round((time.perf_counter() - t0) * 1000, 2)
@@ -397,6 +429,73 @@ def complete_ticket_tool(ticket_id: str, employee_id: str) -> str:
         })
 
     updated["jira_url"] = get_jira_ticket_url(updated["ticket_id"], updated.get("jira_issue_key"))
+
+    # Notify both creator and assignee via Mail MCP when marked Done (deduplicated)
+    if settings.mail_enabled:
+        recipient_ids = {
+            str(updated.get("employee_id") or "").strip().upper(),
+            str(updated.get("assigned_to") or "").strip().upper(),
+        } - {""}
+
+        seen_emails: set[str] = set()
+        subject = f"[{updated['ticket_id']}] Ticket Completed: {updated.get('subject', 'Support Request')}"
+
+        for recipient_id in recipient_ids:
+            recipient_emp = get_employee(recipient_id)
+            recipient_email = (recipient_emp or {}).get("email", "").strip()
+            if not recipient_email or recipient_email.lower() in seen_emails:
+                continue
+            seen_emails.add(recipient_email.lower())
+
+            try:
+                body_text = (
+                    f"Hi {recipient_emp.get('full_name', recipient_id)},\n\n"
+                    f"Support ticket {updated['ticket_id']} has been marked as Done.\n\n"
+                    f"- Subject: {updated.get('subject', 'N/A')}\n"
+                    f"- Department: {updated.get('support_team', 'N/A')}\n"
+                    f"- Priority: {updated.get('priority', 'N/A')}\n"
+                    f"- Confirmed By: {clean_emp}\n"
+                    f"- Ticket Link: {updated['jira_url']}\n\n"
+                    f"---\n"
+                    f"Sent automatically by NexusOps"
+                )
+                mail_res = send_email_sync(
+                    to_email=recipient_email,
+                    subject=subject,
+                    body_text=body_text,
+                )
+                mail_ok = isinstance(mail_res, dict) and mail_res.get("sent") in (True, "scheduled")
+                log_fn = logger.info if mail_ok else logger.warning
+                log_fn(
+                    "Ticket completion Mail MCP result",
+                    extra={
+                        "ticket_id": updated["ticket_id"],
+                        "recipient_employee_id": recipient_id,
+                        "recipient_email": recipient_email,
+                        "mail_result": mail_res,
+                        "tool": "complete_ticket",
+                    },
+                )
+            except Exception as mail_exc:
+                logger.warning(
+                    "Failed to send ticket completion email",
+                    extra={
+                        "ticket_id": updated["ticket_id"],
+                        "recipient_employee_id": recipient_id,
+                        "recipient_email": recipient_email,
+                        "error": str(mail_exc),
+                        "tool": "complete_ticket",
+                    },
+                )
+    else:
+        logger.info(
+            "Skipped ticket completion emails",
+            extra={
+                "ticket_id": updated["ticket_id"],
+                "mail_enabled": settings.mail_enabled,
+                "tool": "complete_ticket",
+            },
+        )
 
     logger.info(
         "Ticket marked Done",
