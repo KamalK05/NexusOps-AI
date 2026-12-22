@@ -87,37 +87,7 @@ jobs:
               --region "${AWS_REGION}" \
               --query "taskDefinition" > /tmp/current-td.json
 
-            python3 - /tmp/current-td.json /tmp/new-td.json "${container_name}" "${new_image}" <<'PY'
-import json
-import sys
-
-src_path, dst_path, target_container, new_image = sys.argv[1:5]
-with open(src_path, "r", encoding="utf-8") as f:
-    td = json.load(f)
-
-for key in (
-    "taskDefinitionArn",
-    "revision",
-    "status",
-    "requiresAttributes",
-    "compatibilities",
-    "registeredAt",
-    "registeredBy",
-):
-    td.pop(key, None)
-
-matched = False
-for container in td.get("containerDefinitions", []):
-    if container.get("name") == target_container:
-        container["image"] = new_image
-        matched = True
-
-if not matched:
-    raise SystemExit(f"Container '{target_container}' not found in task definition")
-
-with open(dst_path, "w", encoding="utf-8") as f:
-    json.dump(td, f)
-PY
+            python3 -c 'import json,sys; s,d,name,img=sys.argv[1:5]; td=json.load(open(s)); [td.pop(k,None) for k in ("taskDefinitionArn","revision","status","requiresAttributes","compatibilities","registeredAt","registeredBy")]; hits=[c for c in td.get("containerDefinitions",[]) if c.get("name")==name]; assert hits, f"Missing container {name}"; [c.__setitem__("image",img) for c in hits]; json.dump(td,open(d,"w"))' /tmp/current-td.json /tmp/new-td.json "${container_name}" "${new_image}"
 
             local new_td_arn
             new_td_arn=$(aws ecs register-task-definition \
