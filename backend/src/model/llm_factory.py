@@ -58,12 +58,13 @@ def _create_gemini_llm(model: str, temperature: float, timeout: int):
     )
 
 
-def _create_ollama_llm(model: str, temperature: float):
+def _create_ollama_llm(model: str, temperature: float, timeout: int):
     from langchain_ollama import ChatOllama
 
     return ChatOllama(
         model=model,
         temperature=temperature,
+        client_kwargs={"timeout": timeout},
     )
 
 
@@ -102,7 +103,7 @@ def get_resilient_llm(
     if os.getenv("ENABLE_OLLAMA_FALLBACK", "false").lower() == "true":
         model_name = ollama_model or os.getenv("OLLAMA_MODEL", "llama3.2")
         try:
-            candidates.append(_create_ollama_llm(model_name, temperature))
+            candidates.append(_create_ollama_llm(model_name, temperature, timeout))
             logger.info("Registered Ollama fallback candidate: %s", model_name)
         except Exception as exc:
             logger.warning("Could not initialize Ollama LLM: %s", exc)

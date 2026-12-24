@@ -40,18 +40,29 @@ def detect_email_flow_active(
         and ("subject:" in latest_lower or "body:" in latest_lower)
     )
     last_ai_lower = last_ai_text.lower()
+
+    # Do not treat a completed send receipt/summary as an active email confirmation prompt
+    is_completed_receipt = (
+        "status: email sent" in last_ai_lower
+        or "pending actions: none" in last_ai_lower
+        or "send another email" in last_ai_lower
+    )
+
     return (
         bool(state.get("pending_email"))
         or is_send_email_request
-        or any(
-            marker in last_ai_lower
-            for marker in (
-                "would you like me to send this email",
-                "provide the subject and body",
-                "provide the email body",
-                "recipient's employee id",
-                "email preview",
-                "here's the email preview",
+        or (
+            not is_completed_receipt
+            and any(
+                marker in last_ai_lower
+                for marker in (
+                    "would you like me to send this email",
+                    "provide the subject and body",
+                    "provide the email body",
+                    "recipient's employee id",
+                    "email preview",
+                    "here's the email preview",
+                )
             )
         )
     )
@@ -108,26 +119,27 @@ def handle_mail_disabled_gate(
     steps: list[dict[str, Any]],
     token_log: list[dict[str, Any]],
 ) -> dict[str, Any] | None:
-    """Blocks email requests early when settings.mail_enabled is False."""
+    """Blocks email requests early when settings.mail_enabled is False, while preserving drafts."""
     if is_post_tool_return or not is_email_flow_active or settings.mail_enabled:
         return None
 
     disabled_msg = (
         "Email sending is currently **disabled** (`Mail MCP: Disabled`). "
-        "Please enable `MAIL_ENABLED=true` in your environment configuration and try again."
+        "Your draft is preserved—please verify `MAIL_ENABLED=true` in your environment configuration and retry."
     )
     steps = _append_step(steps, "Mail MCP Gate", "Blocked email flow because Mail MCP is disabled", emp_id)
+    est_in = _estimate_tokens(latest_text)
+    est_out = _estimate_tokens(disabled_msg)
     token_log.append({
         "node": "deterministic_workflow",
         "model": settings.openai_model,
-        "prompt_tokens": _estimate_tokens(latest_text),
-        "completion_tokens": _estimate_tokens(disabled_msg),
-        "total_tokens": _estimate_tokens(latest_text) + _estimate_tokens(disabled_msg),
+        "prompt_tokens": est_in,
+        "completion_tokens": est_out,
+        "total_tokens": est_in + est_out,
         "latency_ms": 0.0,
     })
     return {
         "messages": [AIMessage(content=disabled_msg)],
-        "pending_email": None,
         "token_usage_log": token_log[-30:],
         "flow_steps": steps,
         "last_intent": "mail_disabled",

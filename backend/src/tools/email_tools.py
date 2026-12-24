@@ -51,6 +51,8 @@ def send_employee_email_tool(
         if not sender or not sender.get("email"):
             return json.dumps({
                 "sent": False,
+                "skipped": False,
+                "retryable": False,
                 "reason": "invalid_sender",
                 "message": f"Sender Employee ID '{clean_sender}' was not found or has no email on file.",
             })
@@ -59,47 +61,61 @@ def send_employee_email_tool(
         if not recipient or not recipient.get("email"):
             return json.dumps({
                 "sent": False,
+                "skipped": False,
+                "retryable": False,
                 "reason": "invalid_recipient",
                 "message": f"Recipient Employee ID '{clean_recipient}' was not found or has no email on file.",
             })
 
         formal_body = _format_formal_email_body(body, sender)
-        formatted_body = (
-            f"{formal_body}\n\n"
-            f"---\n"
-            f"Sent via NexusOps on behalf of {sender.get('full_name', clean_sender)} ({clean_sender})"
-        )
+        sender_label = f"{sender.get('full_name', clean_sender)} ({clean_sender})"
 
         result = send_email_sync(
             to_email=recipient["email"],
             subject=subject.strip(),
-            body_text=formatted_body,
+            body_text=formal_body,
             reply_to=sender["email"],
+            on_behalf_of=sender_label,
         )
+        if not isinstance(result, dict):
+            result = {"sent": False, "skipped": False, "retryable": True, "reason": "invalid_mcp_response"}
 
         latency_ms = round((time.perf_counter() - t0) * 1000, 2)
-        is_sent = result.get("sent") in (True, "scheduled")
+        is_sent = bool(result.get("sent")) is True
+        is_skipped = bool(result.get("skipped")) is True
+        retryable = bool(result.get("retryable", not is_sent and not is_skipped))
+        reason = result.get("error") or result.get("reason") or ("ok" if is_sent else "Unknown error")
+
         logger.info(
             "Tool call completed: send_employee_email",
             extra={
                 "employee_id": clean_sender,
                 "recipient_employee_id": clean_recipient,
                 "tool": "send_employee_email",
-                "tool_status": "success" if is_sent else "failed",
+                "tool_status": "success" if is_sent else ("skipped" if is_skipped else "failed"),
+                "retryable": retryable,
                 "latency_ms": latency_ms,
             },
         )
+
+        if is_sent:
+            message = f"Email sent to {recipient.get('full_name', clean_recipient)} ({recipient['email']})."
+        elif is_skipped:
+            message = f"Email skipped ({reason}). Draft kept so you can retry later."
+        else:
+            retry_hint = "You can retry sending." if retryable else "Check mail configuration."
+            message = f"Failed to send email: {reason}. {retry_hint}"
+
         return json.dumps({
             "sent": is_sent,
+            "skipped": is_skipped,
+            "retryable": retryable,
+            "reason": reason,
             "from_employee": {"employee_id": clean_sender, "name": sender.get("full_name"), "email": sender["email"]},
             "to_employee": {"employee_id": clean_recipient, "name": recipient.get("full_name"), "email": recipient["email"]},
             "subject": subject.strip(),
             "mcp_result": result,
-            "message": (
-                f"Email sent to {recipient.get('full_name', clean_recipient)} ({recipient['email']})."
-                if is_sent
-                else f"Failed to send email: {result.get('error') or result.get('reason', 'Unknown error')}"
-            ),
+            "message": message,
         })
     except Exception as exc:
         logger.error(
@@ -107,7 +123,15 @@ def send_employee_email_tool(
             extra={"employee_id": clean_sender, "tool": "send_employee_email", "error": str(exc)},
             exc_info=True,
         )
-        return json.dumps({"sent": False, "error": f"Email sending failed: {exc}"})
+        return json.dumps({
+            "sent": False,
+            "skipped": False,
+            "retryable": True,
+            "reason": str(exc),
+            "error": f"Email sending failed: {exc}",
+            "message": "Email could not be sent due to an internal error. Draft kept so you can retry.",
+        })
+
 
 def _format_formal_email_body(body: str, sender_profile: dict | None) -> str:
     """Wraps raw message text with a formal greeting and sender signature."""

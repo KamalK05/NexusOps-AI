@@ -103,6 +103,40 @@ def agent_decision_node(state: AssistantState, config: RunnableConfig) -> dict[s
         dict(state.get("pending_assigned_lookup") or {}),
     )
 
+    # Guard against a duplicate bare "yes" immediately after an email was already sent
+    if not is_post_tool_return and latest_text.strip().lower() in {"yes", "y", "confirm", "send"}:
+        last_ai_text = next(
+            (
+                str(m.content).lower()
+                for m in reversed(all_messages[:-1])
+                if getattr(m, "type", None) == "ai" and m.content
+            ),
+            "",
+        )
+        if not state.get("pending_email") and (
+            "status: email sent" in last_ai_text or "email sent to" in last_ai_text
+        ):
+            steps = _append_step(
+                steps,
+                "Duplicate Confirmation Guard",
+                "Ignored duplicate confirmation after email was already sent",
+                emp_id,
+            )
+            return {
+                "messages": [
+                    AIMessage(
+                        content=(
+                            "Your previous email has already been sent, so I didn't send a duplicate. "
+                            "Let me know if you'd like to compose a new email or help with anything else."
+                        )
+                    )
+                ],
+                "pending_email": None,
+                "flow_steps": steps,
+                "token_usage_log": token_log[-30:],
+                "last_intent": "direct_response",
+            }
+
     for result in (
         handle_mail_disabled_gate(
             is_post_tool_return=is_post_tool_return,
@@ -220,7 +254,27 @@ def agent_decision_node(state: AssistantState, config: RunnableConfig) -> dict[s
         else:
             scrubbed_msgs.append(m)
 
-    ai_resp: AIMessage = llm.invoke(scrubbed_msgs, config=config)
+    try:
+        ai_resp: AIMessage = llm.invoke(scrubbed_msgs, config=config)
+    except Exception as exc:
+        logger.error(
+            "Agent LLM invocation failed",
+            extra={"employee_id": emp_id, "thread_id": thread_id, "error": str(exc)},
+            exc_info=True,
+        )
+        fallback_msg = AIMessage(
+            content=(
+                "I hit a temporary error while finishing your request, so no action was lost. "
+                "Please retry in a moment."
+            )
+        )
+        return {
+            "messages": [fallback_msg],
+            "flow_steps": steps,
+            "error_message": str(exc),
+            "last_intent": "error_fallback",
+        }
+
     if isinstance(ai_resp.content, str) and combined_mapping:
         ai_resp.content = pii_redactor.restore(ai_resp.content, combined_mapping)
 
@@ -274,6 +328,7 @@ def record_tool_events_node(state: AssistantState, config: RunnableConfig) -> di
     steps = list(state.get("flow_steps", []))
     emp_id = state.get("employee_id")
     last_created = state.get("last_created_ticket")
+    pending_email = state.get("pending_email")
 
     for msg in reversed(state.get("messages", [])):
         if getattr(msg, "type", None) == "human":
@@ -285,6 +340,8 @@ def record_tool_events_node(state: AssistantState, config: RunnableConfig) -> di
                 parsed = {"raw": msg.content}
             if isinstance(parsed, dict) and parsed.get("created") and parsed.get("ticket"):
                 last_created = parsed["ticket"]
+            if msg.name == "send_employee_email" and isinstance(parsed, dict) and parsed.get("sent") is True:
+                pending_email = None
             events.append({"tool_name": msg.name, "tool_call_id": msg.tool_call_id, "payload": parsed})
             seen_ids.add(msg.tool_call_id)
             steps = _append_step(steps, msg.name or "tool", f"Executed {msg.name}", emp_id)
@@ -297,4 +354,5 @@ def record_tool_events_node(state: AssistantState, config: RunnableConfig) -> di
         "tool_events": events[-25:],
         "flow_steps": steps,
         "last_created_ticket": last_created,
+        "pending_email": pending_email,
     }

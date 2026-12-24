@@ -243,7 +243,28 @@ def chat_turn(
         result = graph.invoke(graph_input, config=config)
     except Exception as exc:
         logger.error("Agent invocation failed", extra={"thread_id": payload.thread_id, "error": str(exc)}, exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Agent execution error: {exc}") from exc
+        fallback_reply = (
+            "I hit a temporary error while processing your request, so your draft/state was kept. "
+            "Please retry in a moment."
+        )
+        fallback_tokens = TokenSummary(
+            prompt_tokens=max(1, len(payload.message.split())),
+            completion_tokens=max(1, len(fallback_reply.split())),
+            total_tokens=max(2, len(payload.message.split()) + len(fallback_reply.split())),
+        )
+        return ChatResponse(
+            thread_id=payload.thread_id,
+            reply=fallback_reply,
+            employee_id=current_user["employee_id"],
+            last_intent="error_fallback",
+            last_created_ticket=prev_values.get("last_created_ticket"),
+            tools_used=[],
+            token_usage=fallback_tokens,
+            token_info=fallback_tokens,
+            evidence=[],
+            new_tool_events=[],
+            flow_steps=prev_values.get("flow_steps", []),
+        )
 
     all_events = result.get("tool_events", [])
     new_events = all_events[prev_ev_count:]

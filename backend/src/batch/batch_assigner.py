@@ -258,13 +258,27 @@ def run_batch_ticket_assignment(
         # Notify both assignee and creator via the mail MCP sidecar
         creator = get_employee(requester_emp_id) if requester_emp_id else None
         if creator or chosen_agent.get("email"):
-            notify_ticket_assigned(
+            notify_res = notify_ticket_assigned(
                 creator_email=(creator or {}).get("email", ""),
                 creator_name=(creator or {}).get("full_name", requester_emp_id or "Employee"),
                 assignee_email=chosen_agent.get("email", ""),
                 assignee_name=chosen_agent.get("full_name", chosen_id),
                 ticket=updated_ticket,
             )
+            if isinstance(notify_res, dict):
+                for role, res in notify_res.items():
+                    if isinstance(res, dict) and not res.get("sent") and not res.get("skipped"):
+                        logger.warning(
+                            "Batch assignment email notification failed",
+                            extra={
+                                "employee_id": requester_emp_id or "SYSTEM",
+                                "node": "batch_assigner",
+                                "batch_run_id": batch_run_id,
+                                "ticket_id": ticket["ticket_id"],
+                                "recipient_role": role,
+                                "reason": res.get("reason") or res.get("error"),
+                            },
+                        )
 
         logger.info(
             "Ticket assigned and moved to In Progress",
