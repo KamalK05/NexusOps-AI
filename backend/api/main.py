@@ -122,14 +122,15 @@ def _is_mail_mcp_reachable(timeout: float = 0.5) -> bool:
 def health_check() -> HealthResponse:
     """Returns API health and active integration flags (public for Docker/ALB health checks)."""
     mail_enabled = os.getenv("MAIL_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
+    mail_reachable = _is_mail_mcp_reachable() if mail_enabled else False
     return HealthResponse(
         status="ok",
         jira_configured=is_jira_configured(),
         jira_enabled=settings.jira_enabled,
         embedded_batch_worker=settings.enable_embedded_batch_worker,
         mail_enabled=mail_enabled,
-        mail_mcp_reachable=_is_mail_mcp_reachable() if mail_enabled else False,
-        smtp_configured=bool(os.getenv("SMTP_USERNAME") and os.getenv("SMTP_PASSWORD")),
+        mail_mcp_reachable=mail_reachable,
+        smtp_configured=mail_reachable or bool(os.getenv("SMTP_USERNAME") and os.getenv("SMTP_PASSWORD")),
     )
 
 
