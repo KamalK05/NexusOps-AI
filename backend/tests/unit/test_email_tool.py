@@ -54,4 +54,4 @@ def test_send_employee_email_passes_reply_to_and_footer(isolated_db: Path, monke
     assert res["sent"] is True
     assert captured["reply_to"] == res["from_employee"]["email"]
     assert captured["to_email"] == res["to_employee"]["email"]
-    assert "EMP0001" in captured["body_text"]
+    assert "EMP0001" in captured["on_behalf_of"]
