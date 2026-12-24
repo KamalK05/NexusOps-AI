@@ -13,6 +13,9 @@ env:
   UI_SERVICE: nexusops-ui-service
   API_ECR_REPO: nexusops-api
   UI_ECR_REPO: nexusops-ui
+  MAIL_MCP_ECR_REPO: nexusops-mail-mcp            # <-- verify your ECR repo name
+  MAIL_MCP_CONTAINER_NAME: mail-mcp               # <-- verify exact container name in task definition
+  MAIL_MCP_DOCKERFILE: backend/Dockerfile.mail-mcp # <-- verify path to Dockerfile.mail-mcp
 
 jobs:
   build-and-deploy:
@@ -44,9 +47,27 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${GITHUB_SHA::7}"
-          docker build -t "${REGISTRY}/${API_ECR_REPO}:latest" -t "${REGISTRY}/${API_ECR_REPO}:${TAG}" -f backend/Dockerfile .
+          docker build \
+            -t "${REGISTRY}/${API_ECR_REPO}:latest" \
+            -t "${REGISTRY}/${API_ECR_REPO}:${TAG}" \
+            -f backend/Dockerfile \
+            .
           docker push "${REGISTRY}/${API_ECR_REPO}:latest"
           docker push "${REGISTRY}/${API_ECR_REPO}:${TAG}"
+
+      - name: Build, tag, and push mail-mcp sidecar
+        env:
+          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_SHA::7}"
+          docker build \
+            -t "${REGISTRY}/${MAIL_MCP_ECR_REPO}:latest" \
+            -t "${REGISTRY}/${MAIL_MCP_ECR_REPO}:${TAG}" \
+            -f "${MAIL_MCP_DOCKERFILE}" \
+            backend
+          docker push "${REGISTRY}/${MAIL_MCP_ECR_REPO}:latest"
+          docker push "${REGISTRY}/${MAIL_MCP_ECR_REPO}:${TAG}"
 
       - name: Build, tag, and push nexusops-ui
         env:
@@ -54,7 +75,11 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${GITHUB_SHA::7}"
-          docker build -t "${REGISTRY}/${UI_ECR_REPO}:latest" -t "${REGISTRY}/${UI_ECR_REPO}:${TAG}" -f frontend/Dockerfile frontend
+          docker build \
+            -t "${REGISTRY}/${UI_ECR_REPO}:latest" \
+            -t "${REGISTRY}/${UI_ECR_REPO}:${TAG}" \
+            -f frontend/Dockerfile \
+            frontend
           docker push "${REGISTRY}/${UI_ECR_REPO}:latest"
           docker push "${REGISTRY}/${UI_ECR_REPO}:${TAG}"
 
@@ -65,12 +90,12 @@ jobs:
           set -euo pipefail
           TAG="${GITHUB_SHA::7}"
           API_IMAGE="${REGISTRY}/${API_ECR_REPO}:${TAG}"
+          MAIL_MCP_IMAGE="${REGISTRY}/${MAIL_MCP_ECR_REPO}:${TAG}"
           UI_IMAGE="${REGISTRY}/${UI_ECR_REPO}:${TAG}"
 
           deploy_service() {
             local service_name="$1"
-            local container_name="$2"
-            local new_image="$3"
+            shift  # remaining args are container_name=image pairs
 
             local active_td_arn
             active_td_arn=$(aws ecs describe-services \
@@ -87,7 +112,24 @@ jobs:
               --region "${AWS_REGION}" \
               --query "taskDefinition" > /tmp/current-td.json
 
-            python3 -c 'import json,sys; s,d,name,img=sys.argv[1:5]; td=json.load(open(s)); [td.pop(k,None) for k in ("taskDefinitionArn","revision","status","requiresAttributes","compatibilities","registeredAt","registeredBy")]; hits=[c for c in td.get("containerDefinitions",[]) if c.get("name")==name]; assert hits, f"Missing container {name}"; [c.__setitem__("image",img) for c in hits]; json.dump(td,open(d,"w"))' /tmp/current-td.json /tmp/new-td.json "${container_name}" "${new_image}"
+            python3 - /tmp/current-td.json /tmp/new-td.json "$@" <<'PY'
+          import json, sys
+          src, dst, pairs = sys.argv[1], sys.argv[2], sys.argv[3:]
+          td = json.load(open(src))
+          for k in (
+              "taskDefinitionArn", "revision", "status",
+              "requiresAttributes", "compatibilities",
+              "registeredAt", "registeredBy",
+          ):
+              td.pop(k, None)
+          for pair in pairs:
+              name, img = pair.split("=", 1)
+              hits = [c for c in td.get("containerDefinitions", []) if c.get("name") == name]
+              assert hits, f"Missing container '{name}' in task definition"
+              for c in hits:
+                  c["image"] = img
+          json.dump(td, open(dst, "w"))
+          PY
 
             local new_td_arn
             new_td_arn=$(aws ecs register-task-definition \
@@ -96,7 +138,7 @@ jobs:
               --query "taskDefinition.taskDefinitionArn" \
               --output text)
 
-            echo "Registered ${new_td_arn} with ${container_name}=${new_image}"
+            echo "Registered ${new_td_arn} for ${service_name}"
 
             aws ecs update-service \
               --cluster "${ECS_CLUSTER}" \
@@ -106,8 +148,13 @@ jobs:
               --region "${AWS_REGION}" > /dev/null
           }
 
-          deploy_service "${API_SERVICE}" "nexusops-api" "${API_IMAGE}"
-          deploy_service "${UI_SERVICE}" "nexusops-ui" "${UI_IMAGE}"
+          # Updates BOTH nexusops-api and its mail-mcp sidecar in one revision
+          deploy_service "${API_SERVICE}" \
+            "nexusops-api=${API_IMAGE}" \
+            "${MAIL_MCP_CONTAINER_NAME}=${MAIL_MCP_IMAGE}"
+
+          deploy_service "${UI_SERVICE}" \
+            "nexusops-ui=${UI_IMAGE}"
 
           echo "Waiting for ECS services to stabilize..."
           aws ecs wait services-stable \
