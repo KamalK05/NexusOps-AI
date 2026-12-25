@@ -18,6 +18,42 @@ from src.database.db import lookup_tickets
 from src.tools import complete_ticket_tool
 
 
+def _format_in_progress_tickets_for_user(emp_id: str) -> tuple[str, list[dict[str, Any]]]:
+    """Finds unique 'In Progress' tickets created by or assigned to emp_id."""
+    by_id: dict[str, dict[str, Any]] = {}
+    for tk in lookup_tickets(employee_id=emp_id) or []:
+        tid = str(tk.get("ticket_id") or "").strip().upper()
+        if tid:
+            by_id[tid] = tk
+    for tk in lookup_tickets(assigned_to=emp_id) or []:
+        tid = str(tk.get("ticket_id") or "").strip().upper()
+        if tid:
+            by_id[tid] = tk
+
+    in_progress = [
+        tk for tk in by_id.values()
+        if str(tk.get("status") or "").strip().lower() == "in progress"
+    ]
+    if not in_progress:
+        return (
+            "I couldn't find any **`In Progress`** tickets associated with your account "
+            f"(`{emp_id}`) to move to **Done**. Only tickets in **`In Progress`** status can be completed.\n\n"
+            "If you have a specific Ticket ID in mind, please share it (e.g., `CORPIT-1001` or `CORPHR-1001`).",
+            [],
+        )
+
+    lines = [
+        "I found the following **`In Progress`** ticket(s) for you. Which one would you like to move to **Done**?\n"
+    ]
+    for tk in in_progress:
+        lines.append(
+            f"- **`{tk['ticket_id']}`** — {tk.get('subject', 'No subject')} "
+            f"({tk.get('support_team', '?')} • {tk.get('priority', '?')})"
+        )
+    lines.append("\nReply with the **Ticket ID** (e.g., `" + in_progress[0]["ticket_id"] + "`).")
+    return "\n".join(lines), in_progress
+
+
 def verify_and_prompt_completion(
     tid: str,
     confirmed_emp: str,
@@ -201,13 +237,22 @@ def handle_completion_flow(
         tid = _extract_ticket_id(latest_text)
         if tid and emp_id:
             return verify_and_prompt_completion(tid, emp_id, latest_text, steps, token_log)
+
+        if emp_id:
+            joined, in_progress = _format_in_progress_tickets_for_user(emp_id)
+            if len(in_progress) == 1:
+                return verify_and_prompt_completion(
+                    in_progress[0]["ticket_id"], emp_id, latest_text, steps, token_log
+                )
+        else:
+            joined = "I can help move your ticket to **Done**. Please share the **Ticket ID** (e.g., `CORPIT-1001` or `CORPHR-1001`)."
+
         comp_state = {
             "stage": "awaiting_ids",
             "ticket_id": tid,
             "confirmed_employee_id": emp_id,
         }
-        joined = "I can help move your ticket to **Done**. Please share the **Ticket ID** (e.g., `CORPIT-1001` or `CORPHR-1001`)."
-        steps = _append_step(steps, "Completion Initiated", "Requested Ticket ID for authenticated user", emp_id)
+        steps = _append_step(steps, "Completion Initiated", "Listed In Progress tickets for authenticated user", emp_id)
         token_log.append({"node": "deterministic_workflow", "model": settings.openai_model, "prompt_tokens": _estimate_tokens(latest_text), "completion_tokens": _estimate_tokens(joined), "total_tokens": _estimate_tokens(latest_text) + _estimate_tokens(joined), "latency_ms": 0.0})
         return {
             "messages": [AIMessage(content=joined)],

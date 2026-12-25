@@ -340,18 +340,20 @@ def handle_direct_ticket_request(
 
     topic_hint = polish_issue_summary(effective_issue_text) if has_concrete_details else ""
     hint_clause = f" regarding **{topic_hint}**" if topic_hint and len(topic_hint) >= 3 else ""
+    explicit_ticket_verb = bool(_TICKET_VERB_RE.search(latest_text))
 
     if has_concrete_details:
-        kb_resp = check_kb_before_ticket(
-            issue_text=effective_issue_text,
-            latest_text=latest_text,
-            active_emp=emp_id,
-            steps=steps,
-            tool_events=tool_events,
-            token_log=token_log,
-        )
-        if kb_resp is not None:
-            return kb_resp
+        if not explicit_ticket_verb:
+            kb_resp = check_kb_before_ticket(
+                issue_text=effective_issue_text,
+                latest_text=latest_text,
+                active_emp=emp_id,
+                steps=steps,
+                tool_events=tool_events,
+                token_log=token_log,
+            )
+            if kb_resp is not None:
+                return kb_resp
 
         return _create_ticket_and_format(
             issue_text=effective_issue_text,

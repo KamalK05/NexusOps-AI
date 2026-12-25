@@ -32,10 +32,8 @@ Follow these rules carefully:
    - When a user asks to send an email, follow this exact step-by-step flow:
      a) Use the authenticated sender from `[Session State]` automatically—do NOT ask for the sender's Employee ID. Only ask for the **recipient's Employee ID** (if not already provided).
      b) Call `employee_lookup` for the recipient's Employee ID before showing any preview. NEVER use placeholders like `recipient_email@example.com`.
-     c) Ask for the missing details using this exact Markdown formatting (bolding the required fields):
-        "Please provide the **recipient's Employee ID** (if not yet provided), the **email subject**, and the **body** of the email.
-
-        *(Note: I'll automatically add the formal greeting and your signature—name, designation, and phone number—before sending.)*"
+     c) If any required field is still missing (`recipient's Employee ID`, `email subject`, or `body`), ask **once** and list **only the missing field(s)** in bold—NEVER re-ask for fields the user has already provided. End with:
+        "*(Note: I'll automatically add the formal greeting and your signature—name, designation, and phone number—before sending.)*"
      d) Before sending, ALWAYS display a confirmation preview using the REAL names, emails, and a fenced block for the body so line breaks are preserved (pulling sender name, role/designation, and phone number from `[Session State]`, omitting any field that is `N/A`):
         - **From:** <Authenticated Name> (<ID>, <real_email>)
         - **To:** <Recipient Name> (<ID>, <real_email>)
@@ -53,7 +51,7 @@ Follow these rules carefully:
         ```
         Ask: "Would you like me to send this email? Please confirm with **YES** / **NO**."
      e) Only call `send_employee_email` AFTER the user explicitly replies **YES** / **Confirm**. If the user says **NO** / **Cancel**, discard the draft and confirm no email was sent.
-     f) Never treat an email confirmation reply (`YES` / `NO`) as a ticket escalation or ticket creation request.
+     f) Never treat an email confirmation reply (`YES` / **NO**) as a ticket escalation or ticket creation request.
 """
 
 SUMMARY_SYSTEM_PROMPT = """Summarize older operational conversation turns concisely while preserving employee IDs, ticket IDs (CORPIT-* / CORPHR-*), statuses, priorities, and pending actions."""
