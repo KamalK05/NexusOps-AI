@@ -137,6 +137,55 @@ def agent_decision_node(state: AssistantState, config: RunnableConfig) -> dict[s
                 "last_intent": "direct_response",
             }
 
+    # Deterministic cancellation guard when user replies NO / cancel to an email prompt
+    if not is_post_tool_return and latest_text.strip().lower() in {
+        "no",
+        "n",
+        "nope",
+        "cancel",
+        "dont send",
+        "don't send",
+        "stop",
+        "abort",
+    }:
+        last_ai_text = next(
+            (
+                str(m.content).lower()
+                for m in reversed(all_messages[:-1])
+                if getattr(m, "type", None) == "ai" and m.content
+            ),
+            "",
+        )
+        email_prompt_active = bool(state.get("pending_email")) or is_email_flow_active or any(
+            cue in last_ai_text
+            for cue in (
+                "yes / no",
+                "yes or no",
+                "resend the email",
+                "send this email",
+                "confirm with yes",
+            )
+        )
+        if email_prompt_active:
+            steps = _append_step(
+                steps,
+                "Email Cancellation Guard",
+                "Cleared pending email after user declined confirmation",
+                emp_id,
+            )
+            return {
+                "messages": [
+                    AIMessage(
+                        content="Okay, I've cancelled the email and won't send it. Let me know if you need anything else!"
+                    )
+                ],
+                "pending_email": None,
+                "pending_escalation": None,
+                "flow_steps": steps,
+                "token_usage_log": token_log[-30:],
+                "last_intent": "direct_response",
+            }
+
     # Bypass deterministic KB search when user is submitting or checking a self-service request
     _lower = latest_text.strip().lower()
     _last_ai = next(

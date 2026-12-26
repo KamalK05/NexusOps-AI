@@ -1,4 +1,4 @@
-"""FLOW A2: Assigned tickets lookup and employee profile lookup."""
+"""FLOW A2: Assigned/created tickets lookup and employee profile lookup."""
 
 import json
 import time
@@ -47,8 +47,32 @@ def handle_assigned_lookup(
             "last_intent": "assigned_lookup_invalid_employee_id",
         }
 
-    assigned_tickets = lookup_tickets(assigned_to=target_lookup_emp)
     low_text = f"{pending_lookup.get('initial_query') or ''} {latest_text}".lower().strip()
+
+    include_created = any(
+        p in low_text
+        for p in (
+            "created by me", "raised by me", "logged by me", "reported by me",
+            "requested by me", "opened by me", "submitted by me", "my tickets",
+            "or created", "and created", "or raised", "and raised",
+            "or reported", "and reported", "or requested", "and requested",
+        )
+    )
+
+    assigned_tickets = lookup_tickets(assigned_to=target_lookup_emp)
+    if include_created:
+        created_tickets = lookup_tickets(employee_id=target_lookup_emp)
+        seen_ids: set[str] = set()
+        merged: list[dict[str, Any]] = []
+        for tk in assigned_tickets + created_tickets:
+            tid = str(tk.get("ticket_id") or "")
+            if tid and tid in seen_ids:
+                continue
+            if tid:
+                seen_ids.add(tid)
+            merged.append(tk)
+        assigned_tickets = merged
+
     exclude_done = any(
         p in low_text
         for p in (
@@ -70,12 +94,15 @@ def handle_assigned_lookup(
             if str(tk.get("status") or "").strip().lower() == "in progress"
         ]
 
+    lookup_mode = "assigned_or_created" if include_created else "assigned_to"
+    scope_label = "assigned to or created by" if include_created else "assigned to"
+
     tool_events.append({
         "tool_name": "ticket_lookup",
         "tool_call_id": f"lookup-assigned-{int(time.time() * 1000)}",
         "payload": {
             "found": len(assigned_tickets) > 0,
-            "lookup_mode": "assigned_to",
+            "lookup_mode": lookup_mode,
             "employee": emp_rec,
             "tickets": assigned_tickets,
         },
@@ -83,7 +110,7 @@ def handle_assigned_lookup(
     steps = _append_step(
         steps,
         "ticket_lookup",
-        f"Fetched {len(assigned_tickets)} ticket(s) assigned to {target_lookup_emp}",
+        f"Fetched {len(assigned_tickets)} ticket(s) {scope_label} {target_lookup_emp}",
         target_lookup_emp,
     )
 
@@ -92,10 +119,10 @@ def handle_assigned_lookup(
         else (" (**In Progress** only)" if "in progress" in low_text else "")
     )
     if not assigned_tickets:
-        msg = f"No matching tickets{filter_note} are currently assigned to Employee ID **`{target_lookup_emp}`** ({emp_rec['full_name']})."
+        msg = f"No matching tickets{filter_note} are currently {scope_label} Employee ID **`{target_lookup_emp}`** ({emp_rec['full_name']})."
     else:
         lines = [
-            f"Here are the tickets{filter_note} assigned to Employee ID **`{target_lookup_emp}`** ({emp_rec['full_name']}):"
+            f"Here are the tickets{filter_note} {scope_label} Employee ID **`{target_lookup_emp}`** ({emp_rec['full_name']}):"
         ]
         for idx, tk in enumerate(assigned_tickets, 1):
             lines.append(
@@ -108,7 +135,14 @@ def handle_assigned_lookup(
             )
         msg = "\n".join(lines)
 
-    token_log.append({"node": "deterministic_workflow", "model": settings.openai_model, "prompt_tokens": _estimate_tokens(latest_text), "completion_tokens": _estimate_tokens(msg), "total_tokens": _estimate_tokens(latest_text) + _estimate_tokens(msg), "latency_ms": 0.0})
+    token_log.append({
+        "node": "deterministic_workflow",
+        "model": settings.openai_model,
+        "prompt_tokens": _estimate_tokens(latest_text),
+        "completion_tokens": _estimate_tokens(msg),
+        "total_tokens": _estimate_tokens(latest_text) + _estimate_tokens(msg),
+        "latency_ms": 0.0,
+    })
     return {
         "messages": [AIMessage(content=msg)],
         "pending_assigned_lookup": None,
