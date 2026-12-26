@@ -1,8 +1,11 @@
-"""FastMCP SMTP sidecar server for NexusOps email notifications and agent-requested emails."""
+"""FastMCP mail sidecar server for NexusOps (Resend HTTPS API on Railway, SMTP fallback locally)."""
 
+import json
 import os
 import smtplib
 import socket
+import urllib.error
+import urllib.request
 from email.message import EmailMessage
 from email.utils import formataddr
 from pathlib import Path
@@ -20,13 +23,14 @@ HOST = os.getenv("FASTMCP_HOST", "127.0.0.1")
 PORT = int(os.getenv("FASTMCP_PORT", "8001"))
 
 MAIL_ENABLED = os.getenv("MAIL_ENABLED", "true").lower() in ("1", "true", "yes")
+RESEND_API_KEY = os.getenv("RESEND_API_KEY", "").strip()
 SMTP_HOST = os.getenv("SMTP_HOST", "smtp.gmail.com")
 SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
 SMTP_TIMEOUT = float(os.getenv("SMTP_TIMEOUT_SECONDS", "10"))
 SMTP_USER = os.getenv("SMTP_USERNAME", "")
 SMTP_PASS = os.getenv("SMTP_PASSWORD", "")
 FROM_NAME = os.getenv("SMTP_FROM_NAME", "NexusOps AI (No-Reply)")
-FROM_EMAIL = os.getenv("SMTP_FROM_EMAIL") or SMTP_USER or "no-reply@nexusops.local"
+FROM_EMAIL = os.getenv("SMTP_FROM_EMAIL") or SMTP_USER or "onboarding@resend.dev"
 
 mcp = MCPServer("nexusops-mail-mcp")
 
@@ -41,6 +45,58 @@ def _failure(reason: str, *, retryable: bool = False, skipped: bool = False) -> 
     }
 
 
+def _send_via_resend(
+    *,
+    to_email: str,
+    subject: str,
+    final_text: str,
+    body_html: str,
+    reply_to: str,
+) -> dict[str, Any]:
+    sender = formataddr((FROM_NAME, FROM_EMAIL))
+    payload: dict[str, Any] = {
+        "from": sender,
+        "to": [to_email],
+        "subject": subject,
+        "text": final_text,
+    }
+    if body_html:
+        payload["html"] = body_html
+    if reply_to:
+        payload["reply_to"] = reply_to
+
+    req = urllib.request.Request(
+        "https://api.resend.com/emails",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {RESEND_API_KEY}",
+            "Content-Type": "application/json",
+            "User-Agent": "nexusops-mail-mcp/1.0",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=SMTP_TIMEOUT) as resp:
+            resp_data = json.loads(resp.read().decode("utf-8") or "{}")
+            return {
+                "sent": True,
+                "skipped": False,
+                "retryable": False,
+                "provider": "resend",
+                "id": resp_data.get("id"),
+                "from": sender,
+                "to": to_email,
+                "reply_to": reply_to or None,
+                "subject": subject,
+            }
+    except urllib.error.HTTPError as exc:
+        err_body = exc.read().decode("utf-8", errors="ignore")
+        retryable = exc.code >= 500 or exc.code == 429
+        return _failure(f"Resend API error ({exc.code}): {err_body}", retryable=retryable)
+    except Exception as exc:
+        return _failure(f"Resend request failed: {exc}", retryable=True)
+
+
 @mcp.tool()
 def send_email(
     to_email: str,
@@ -50,12 +106,9 @@ def send_email(
     reply_to: str = "",
     on_behalf_of: str = "",
 ) -> dict[str, Any]:
-    """Send a plain text or HTML email via SMTP using the NexusOps AI system identity."""
+    """Send a plain text or HTML email via Resend HTTPS API (if configured) or SMTP."""
     if not MAIL_ENABLED:
         return _failure("MAIL_ENABLED is false", retryable=False, skipped=True)
-
-    if not SMTP_USER or not SMTP_PASS:
-        return _failure("SMTP credentials not configured", retryable=False)
 
     if not to_email or "@" not in to_email:
         return _failure("Missing or invalid recipient email", retryable=False)
@@ -66,6 +119,20 @@ def send_email(
         if reply_to:
             attribution += f" Replying to this email goes directly to {reply_to}."
         final_text = f"{body_text}{attribution}"
+
+    # 1. Prefer HTTPS API (Resend) when RESEND_API_KEY is set — bypasses Railway SMTP port blocks
+    if RESEND_API_KEY:
+        return _send_via_resend(
+            to_email=to_email,
+            subject=subject,
+            final_text=final_text,
+            body_html=body_html,
+            reply_to=reply_to,
+        )
+
+    # 2. Fallback to SMTP (local Docker Compose / environments allowing outbound SMTP)
+    if not SMTP_USER or not SMTP_PASS:
+        return _failure("Neither RESEND_API_KEY nor SMTP credentials are configured", retryable=False)
 
     msg = EmailMessage()
     msg["From"] = formataddr((FROM_NAME, FROM_EMAIL))
@@ -91,6 +158,7 @@ def send_email(
                 "sent": True,
                 "skipped": False,
                 "retryable": False,
+                "provider": "smtp",
                 "from": formataddr((FROM_NAME, FROM_EMAIL)),
                 "to": to_email,
                 "reply_to": reply_to or None,
