@@ -8,14 +8,14 @@ from src.config.config import settings
 from src.database.connection import get_connection, hash_default_password
 
 SEED_EMPLOYEES = [
-    ("CEO001", "Arjun Mehta", "arjun.mehta@nexusops.local", "+91-9876500001", "Executive Floor, Bengaluru", "Executive", "CEO", "Bengaluru", 0, 1, None, "male", 0),
-    ("ADMIN001", "System Admin", "admin@nexusops.ai", "+91-9876543200", "Tower A, Prestige Tech Vista, Bellandur, Bengaluru, Karnataka 560103", "Operations", "Platform Administrator", "Bengaluru", 0, 1, None, "male", 1),
-    ("ITMGR01", "Rohan Verma", "rohan.verma@nexusops.local", "+91-9876500002", "Block B, Bengaluru", "IT", "IT Manager", "Bengaluru", 1, 1, None, "male", 0),
-    ("HRMGR01", "Priya Nair", "priya.nair@nexusops.local", "+91-9876500003", "Block A, Bengaluru", "HR", "HR Manager", "Bengaluru", 1, 1, None, "female", 0),
-    ("EMP0001", "Kamal Kant", "kamalkantshrivastava@gmail.com", "+91-9876543210", "Flat 402, Prestige Tech Vista, Bellandur, Bengaluru, Karnataka 560103", "Engineering", "Senior Software Engineer", "Bengaluru", 0, 1, None, "male", 0),
-    ("EMP0002", "Garima Gulati", "garimagulati018@gmail.com", "+91-9876543211", "Villa 18, Palm Meadows, Whitefield, Bengaluru, Karnataka 560066", "HR", "HR Operations Specialist", "Bengaluru", 1, 1, None, "female", 0),
+    ("CEO001", "Kamal Kant", "kamalkantshrivastava@gmail.com", "+91-9876500001", "Executive Floor, Bengaluru", "Executive", "CEO", "Bengaluru", 0, 1, None, "male", 0),
+    ("ADMIN001", "System Admin", "kamalkantshrivastava@gmail.com", "+91-9876543200", "Tower A, Prestige Tech Vista, Bellandur, Bengaluru, Karnataka 560103", "Operations", "Platform Administrator", "Bengaluru", 0, 1, None, "male", 1),
+    ("ITMGR01", "Vivek Sen", "kamalkantshrivastava@gmail.com", "+91-9876500002", "Block B, Bengaluru", "IT", "IT Manager", "Bengaluru", 1, 1, None, "male", 0),
+    ("HRMGR01", "Garima Gulati", "garimagulati018@gmail.com", "+91-9876500003", "Block A, Bengaluru", "HR", "HR Manager", "Bengaluru", 1, 1, None, "female", 0),
+    ("EMP0001", "Anas Kamil", "kamalkantshrivastava@gmail.com", "+91-9876543210", "Flat 402, Prestige Tech Vista, Bellandur, Bengaluru, Karnataka 560103", "Engineering", "Senior Software Engineer", "Bengaluru", 0, 1, None, "male", 0),
+    ("EMP0002", "Pratibha Mishra", "garimagulati018@gmail.com", "+91-9876543211", "Villa 18, Palm Meadows, Whitefield, Bengaluru, Karnataka 560066", "HR", "HR Operations Specialist", "Bengaluru", 1, 1, None, "female", 0),
     ("EMP0003", "Piyush Shrivastava", "piyushshri212@gmail.com", "+91-9876543212", "B-704, Brigade Metropolis, Mahadevapura, Bengaluru, Karnataka 560048", "IT", "IT Systems Engineer", "Bengaluru", 1, 1, None, "male", 0),
-    ("ITSUP01", "Karan Joshi", "karan.joshi@nexusops.local", "+91-9876500004", "Block B, Pune", "IT", "IT Support Engineer", "Pune", 1, 1, None, "male", 0),
+    ("ITSUP01", "Sashi Karan", "piyushshri212@gmail.com", "+91-9876500004", "Block B, Pune", "IT", "IT Support Engineer", "Pune", 1, 1, None, "male", 0),
 ]
 
 # Tuple order: (employee_id, manager_id, relationship_type)

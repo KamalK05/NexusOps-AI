@@ -26,11 +26,19 @@ jobs:
 
       - name: Run unit & integration tests
         env:
+          PYTHONPATH: .
+          OPENAI_API_KEY: test-dummy-key
+          JIRA_ENABLED: "false"
           MAIL_ENABLED: "false"
-        run: PYTHONPATH=. pytest -v
+        run: pytest -v
 
       - name: Run offline Hybrid RAG eval
-        run: PYTHONPATH=. python evals/run_evals.py
+        env:
+          PYTHONPATH: .
+          OPENAI_API_KEY: test-dummy-key
+          JIRA_ENABLED: "false"
+          MAIL_ENABLED: "false"
+        run: python evals/run_evals.py
 
   frontend:
     runs-on: ubuntu-latest

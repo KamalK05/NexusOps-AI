@@ -2,12 +2,19 @@
 
 from unittest.mock import MagicMock, patch
 
+import pytest
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage, HumanMessage
 
 from api.main import app
 from src.agents.nodes import agent_decision_node
 from src.security.auth import get_current_user
+
+
+@pytest.fixture(autouse=True)
+def _offline_llm_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "test-dummy-key")
+    monkeypatch.setattr("src.model.llm_factory.get_resilient_llm", lambda *args, **kwargs: MagicMock())
 
 
 def _mock_user(emp_id: str, dept: str, role: str, is_admin: int = 0) -> dict:
@@ -51,7 +58,10 @@ def test_chat_blocks_lifecycle_for_non_hr() -> None:
         ],
     )
 
-    with patch("src.agents.nodes.get_resilient_llm", return_value=fake_llm):
+    with (
+        patch("src.agents.nodes.get_resilient_llm", return_value=fake_llm),
+        patch("src.model.llm_factory.get_resilient_llm", return_value=fake_llm),
+    ):
         res = agent_decision_node(
             _base_state(emp, "Start onboarding for EMP0003 effective 2027-02-01"),
             {"configurable": {"thread_id": "t1"}},
@@ -80,7 +90,10 @@ def test_chat_blocks_decide_approval_for_non_manager() -> None:
         ],
     )
 
-    with patch("src.agents.nodes.get_resilient_llm", return_value=fake_llm):
+    with (
+        patch("src.agents.nodes.get_resilient_llm", return_value=fake_llm),
+        patch("src.model.llm_factory.get_resilient_llm", return_value=fake_llm),
+    ):
         res = agent_decision_node(
             _base_state(emp, "Approve APR-1"),
             {"configurable": {"thread_id": "t2"}},
@@ -109,7 +122,10 @@ def test_chat_overwrites_spoofed_approver_id_for_manager() -> None:
         ],
     )
 
-    with patch("src.agents.nodes.get_resilient_llm", return_value=fake_llm):
+    with (
+        patch("src.agents.nodes.get_resilient_llm", return_value=fake_llm),
+        patch("src.model.llm_factory.get_resilient_llm", return_value=fake_llm),
+    ):
         res = agent_decision_node(
             _base_state(mgr, "Approve APR-1"),
             {"configurable": {"thread_id": "t3"}},
@@ -156,7 +172,10 @@ def test_chat_overwrites_spoofed_employee_id_for_self_service() -> None:
         ],
     )
 
-    with patch("src.agents.nodes.get_resilient_llm", return_value=fake_llm):
+    with (
+        patch("src.agents.nodes.get_resilient_llm", return_value=fake_llm),
+        patch("src.model.llm_factory.get_resilient_llm", return_value=fake_llm),
+    ):
         res = agent_decision_node(
             _base_state(emp, "Apply leave from 2027-01-26 to 2027-01-27"),
             {"configurable": {"thread_id": "t4"}},
@@ -196,6 +215,7 @@ def test_followup_leave_details_bypasses_kb_search() -> None:
 
     with (
         patch("src.agents.nodes.get_resilient_llm", return_value=fake_llm),
+        patch("src.model.llm_factory.get_resilient_llm", return_value=fake_llm),
         patch("src.agents.nodes.handle_kb_search") as mock_kb,
     ):
         res = agent_decision_node(state, {"configurable": {"thread_id": "t5"}})
