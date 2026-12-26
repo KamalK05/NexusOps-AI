@@ -107,18 +107,18 @@ def test_complete_ticket_verifies_employee_id(isolated_db: Path, monkeypatch: py
         db_path=isolated_db,
     )
     tid = tk["ticket_id"]
-    
+
     mismatch = json.loads(complete_ticket_tool.invoke({"ticket_id": tid, "employee_id": "EMP0002"}))
     assert mismatch["completed"] is False
     assert mismatch["reason"] == "employee_mismatch"
-    
+
     db_mod.assign_ticket_to_employee(
-		ticket_id=tid,
-		assignee_id="EMP0001",
-		reason="Assigned for test completion",
-		db_path=isolated_db,
-	)
-    
+        ticket_id=tid,
+        assignee_id="EMP0001",
+        reason="Assigned for test completion",
+        db_path=isolated_db,
+    )
+
     matched = json.loads(complete_ticket_tool.invoke({"ticket_id": tid, "employee_id": "EMP0001"}))
     assert matched["completed"] is True, f"Expected completion to succeed, got: {matched}"
     assert matched["ticket"]["status"] == "Done"
@@ -128,6 +128,7 @@ def test_fastapi_endpoints_decoupled(tmp_path: Path, isolated_db: Path, monkeypa
     """Smoke-tests FastAPI /health, /employees, and /chat (with mocked LLM turn) offline."""
     from fastapi.testclient import TestClient
     from api.main import app
+    import src.knowledge.kb_ingestion as kb_mod
     from src.security.auth import create_access_token
 
     ckpt_file = tmp_path / "api_ckpt.db"
@@ -139,6 +140,11 @@ def test_fastapi_endpoints_decoupled(tmp_path: Path, isolated_db: Path, monkeypa
     monkeypatch.setattr("src.config.config.settings.chroma_path", chroma_dir)
     monkeypatch.setattr("src.knowledge.kb_ingestion.settings.chroma_path", chroma_dir)
     monkeypatch.setattr("src.config.config.settings.enable_embedded_batch_worker", False)
+
+    # Keep lifespan offline: bypass live OpenAI embedding calls during KB ingestion
+    monkeypatch.setattr("api.main.ingest_knowledge_base", lambda force_rebuild=False: None, raising=False)
+    monkeypatch.setattr("src.knowledge.kb_ingestion.ingest_knowledge_base", lambda force_rebuild=False: None, raising=False)
+    monkeypatch.setattr(kb_mod, "get_embeddings", lambda *args, **kwargs: DeterministicHashEmbeddings(), raising=False)
 
     # Mint a real JWT for a seeded employee in isolated_db
     token = create_access_token("EMP0001")
