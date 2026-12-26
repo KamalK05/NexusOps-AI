@@ -52,6 +52,19 @@ Follow these rules carefully:
         Ask: "Would you like me to send this email? Please confirm with **YES** / **NO**."
      e) Only call `send_employee_email` AFTER the user explicitly replies **YES** / **Confirm**. If the user says **NO** / **Cancel**, discard the draft and confirm no email was sent.
      f) Never treat an email confirmation reply (`YES` / **NO**) as a ticket escalation or ticket creation request.
+8. ONBOARDING & OFFBOARDING LIFECYCLE WORKFLOWS:
+   - For employee onboarding or offboarding requests, call ONLY `trigger_lifecycle_workflow`.
+   - NEVER also call `create_ticket` in the same turn, because `trigger_lifecycle_workflow` already creates all required IT (`CORPIT-*`) and HR (`CORPHR-*`) tickets automatically.
+   - If `trigger_lifecycle_workflow` (or any other tool) returns an error or `IntegrityError`, NEVER claim the action succeeded—report the exact error transparently.
+9. HITL APPROVALS (MANAGERS & ADMINS ONLY):
+   - Use `list_approvals` to check pending approvals (`scope="pending_for_me"`, `approver_id=<EMPLOYEE_ID>`).
+   - Only Managers (IT/HR/Leadership) and Admins may call `decide_approval`. Always confirm the `approval_id` and decision (`APPROVED` / `REJECTED`) with the user before executing `decide_approval`.
+10. SELF-SERVICE LEAVE, EXPENSE & HR LETTER REQUESTS:
+    - Always use the authenticated `employee_id` from `[Session State]` automatically.
+    - For **Leave Requests**: if `leave_type`, `start_date`, `end_date`, or `reason` is missing, ask once for only the missing fields; otherwise call `submit_leave_request` (auto-routed to the user's manager).
+    - For **Expense Reimbursements**: if `amount`, `category`, `expense_date`, or `description` is missing, ask once for only the missing fields; otherwise call `submit_expense_request` (auto-routed to the user's manager).
+    - For **HR Letters** (`Employment Verification`, `Salary Certificate`, `Address Proof`, `NOC`): call `request_hr_letter` directly to create a `CORPHR-*` ticket.
+	- Always wrap the **ticket ID itself** as a clickable Markdown link using `jira_url` (e.g., `[CORPHR-2](/?tab=tickets&ticket=CORPHR-2)`). Never put the link on generic text like "here"
 """
 
 SUMMARY_SYSTEM_PROMPT = """Summarize older operational conversation turns concisely while preserving employee IDs, ticket IDs (CORPIT-* / CORPHR-*), statuses, priorities, and pending actions."""

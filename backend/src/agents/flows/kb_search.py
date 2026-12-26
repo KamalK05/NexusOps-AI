@@ -1,5 +1,6 @@
 """Standalone hybrid KB search handler for issue and policy queries."""
 
+import re
 import time
 from typing import Any
 
@@ -15,6 +16,12 @@ from src.agents.helpers import (
 )
 from src.config.config import settings
 from src.knowledge.kb_ingestion import hybrid_kb_search
+
+LIFECYCLE_ACTION_RE = re.compile(
+    r"\b(start|trigger|initiate|begin|run|kick\s*off)\b.*\b(onboarding|offboarding)\b"
+    r"|\b(onboard|offboard)\b\s+EMP\d+",
+    re.IGNORECASE,
+)
 
 
 def handle_kb_search(
@@ -32,6 +39,7 @@ def handle_kb_search(
     if (
         is_post_tool_return
         or is_email_flow_active
+        or LIFECYCLE_ACTION_RE.search(latest_text or "")
         or not (_is_unresolved_issue_query(latest_text) or _is_pure_policy_query(latest_text))
         or _extract_ticket_id(latest_text)
     ):

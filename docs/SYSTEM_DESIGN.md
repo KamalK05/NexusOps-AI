@@ -6,20 +6,20 @@
 
     +-------------------------------------------------------------------+
     |             React + Vite + Nginx UI Layer (frontend/)             |
-    | LoginView | ChatTab | TicketsTab | PolisherTab | Logs | Observab. |
+    | Sidebar | Login | Chat | Tickets | Approvals | Polisher | Logs    |
     +---------------------------------+---------------------------------+
                                       | REST JSON & NDJSON Streams
                                       v
     +-------------------------------------------------------------------+
     |               FastAPI Gateway (backend/api/main.py)               |
-    |   /api/v1/chat   |   /api/v1/tickets   |   /api/v1/documents/*    |
+    |   /api/v1/chat  |  /api/v1/tickets  |  /api/v1/approvals  | /docs |
     +--------+------------------------+------------------------+--------+
              |                        |                        |
              v                        v                        v
     +------------------+   +--------------------+   +-------------------+
-    | Main LangGraph   |   | HITL Doc Refiner   |   | Batch Dispatch    |
-    | Assistant Graph  |   | Subgraph           |   | Background Worker |
-    | (SqliteSaver)    |   | (interrupt/resume) |   | (120s Interval)   |
+    | Main LangGraph   |   | Workflows:         |   | Background Jobs:  |
+    | Assistant Graph  |   | Doc Refiner (HITL) |   | Batch Assigner &  |
+    | (SqliteSaver)    |   | Approval/Lifecycle |   | SLA Monitor       |
     +--------+---------+   +---------+----------+   +---------+---------+
              |                       |                        |
              +-----------+-----------+------------------------+
@@ -35,14 +35,14 @@
 
 | Layer | Directory / Entry Point | Primary Responsibility |
 | :--- | :--- | :--- |
-| **Presentation** | `frontend/src/App.tsx`, `frontend/src/components/{LoginView,ChatTab,TicketsTab,PolisherTab,LogsTab,KbDocDrawer,ObservabilityDashboard}.tsx`, `frontend/src/lib/api.ts` | Renders auth view, modular tab dashboards, slide-over KB policy viewer, Recharts observability analytics, and streams live workflow events over HTTP. |
-| **API Gateway** | `backend/api/main.py`, `backend/api/schemas.py` | Validates request/response contracts, manages app lifespan startup, and streams NDJSON updates. |
-| **Orchestration** | `backend/src/agents/` (incl. `flows/`), `backend/src/tools/`, `backend/src/workflows/` | Executes stateful LangGraph workflows with checkpointing, memory compression, modular deterministic flow handlers, tool packages, and HITL interrupts. |
+| **Presentation** | `frontend/src/App.tsx`, `frontend/src/components/{Sidebar,EmployeeAvatar,LoginView,ChatTab,TicketsTab,ApprovalsTab,PolisherTab,LogsTab,AnalyticsCards,KbDocDrawer,ObservabilityDashboard}.tsx`, `frontend/src/lib/{api,quickActions}.ts` | Renders auth view, navigation sidebar, modular tab dashboards (incl. Approvals queue), KPI cards, slide-over KB policy viewer, Recharts observability analytics, and chat quick actions. |
+| **API Gateway** | `backend/api/main.py`, `backend/api/schemas.py` | Validates request/response contracts, enforces RBAC dependencies, manages app lifespan startup, and streams NDJSON updates. |
+| **Orchestration** | `backend/src/agents/` (incl. `flows/`), `backend/src/tools/`, `backend/src/workflows/` | Executes stateful LangGraph workflows with checkpointing, memory compression, modular deterministic flow handlers, approval chains, lifecycle fan-out, and HITL interrupts. |
 | **External Clients** | `backend/src/client/jira_client.py`, `backend/src/client/mail_mcp_client.py` | Encapsulates outbound Jira Cloud REST API calls/transitions and communication with the Mail MCP Server. |
-| **Background Jobs** | `backend/src/batch/batch_assigner.py`, `backend/src/batch/worker.py` | Periodically routes unassigned `Open` tickets to working specialists with the lowest workload. |
-| **Knowledge & DB** | `backend/src/knowledge/`, `backend/src/database/db.py` | Manages relational persistence in SQLite and hybrid vector + lexical search over Markdown policies. |
+| **Background Jobs** | `backend/src/batch/{batch_assigner,sla_monitor,worker}.py` | Periodically routes unassigned `Open` tickets to working specialists and runs idempotent SLA warning/breach alert sweeps. |
+| **Knowledge & DB** | `backend/src/knowledge/`, `backend/src/database/{db,connection,schema,employees,tickets,approvals,leaves,documents,analytics}.py` | Modular SQLite persistence layer (connection pooling, schema, employees, tickets, approvals, leave accounting, document jobs, analytics) behind a `db.py` facade, plus hybrid vector + lexical search over Markdown policies. |
 | **MCP Integrations** | `backend/mail_mcp_server.py`, `backend/Dockerfile.mail-mcp` | Standalone FastMCP Streamable HTTP server (`0.0.0.0:8001`) handling SMTP email dispatch. |
-| **Security & Resilience** | `backend/src/security/{auth.py,pii_guard.py}`, `backend/src/model/` | Handles JWT authentication, reversible PII redaction, multi-provider LLM fallbacks, and circuit breakers. |
+| **Security & Resilience** | `backend/src/security/{auth.py,pii_guard.py}`, `backend/src/model/` | Handles JWT authentication, RBAC guards, reversible PII redaction, multi-provider LLM fallbacks, and circuit breakers. |
 
 ---
 
@@ -52,90 +52,78 @@
 
 The main assistant is organized into a modular package with a backward-compatible re-export shim at `backend/src/graph.py`:
 * `main_graph.py` — Wires the `StateGraph` and SQLite checkpointer (`build_assistant_graph`, `create_sqlite_checkpointer`).
-* `nodes.py` — Thin orchestrator exporting `context_and_intent_node`, `agent_decision_node`, and `record_tool_events_node`; delegates deterministic flows to `flows/`.
+* `nodes.py` — Orchestrator exporting `context_and_intent_node`, `agent_decision_node`, and `record_tool_events_node`; enforces RBAC checks and anti-spoofing before delegating deterministic flows to `flows/`.
 * `flows/` — Modular deterministic workflow handlers:
   * `guards.py` — Mail MCP disabled gate (`settings.mail_enabled`), email-flow detection, and stale pending-state cleanup.
   * `ticket_completion.py` — Verified ticket completion (`Done`) workflow.
   * `ticket_lookup.py` — Assigned tickets lookup and employee profile lookup.
   * `ticket_creation.py` — Guided escalation, direct ticket creation, and KB-first check (`kb_checked` loop guard).
   * `kb_search.py` — Standalone hybrid KB search handler for issue and policy queries.
-* `helpers.py` — Intent classifiers, ID extractors, KB response formatting, step tracing, and history summarization.
+* `helpers.py` — Intent classifiers, `is_self_service_action` bypass logic, ID extractors, KB response formatting, step tracing, and history summarization.
 * `prompts/system_prompts.py` — Versioned `SYSTEM_PROMPT` and `SUMMARY_SYSTEM_PROMPT`.
 
 **Key Mechanics:**
 * **State (`AssistantState`):** Tracks `messages`, `employee_id`, `employee_profile`, `pending_escalation`, `pending_completion`, `pending_assigned_lookup`, `conversation_summary`, `tool_events`, `token_usage_log`, and `flow_steps`.
-* **Checkpointing:** Backed by `SqliteSaver` (`backend/data/sqlite-db/checkpoints.db`) keyed by `thread_id`, enabling multi-turn deterministic workflows without losing state across HTTP requests.
+* **Checkpointing:** Backed by `SqliteSaver` (`backend/data/sqlite-db/checkpoints.db`) keyed by `thread_id`.
 * **Memory Compression:** Once conversation history exceeds `SUMMARIZE_THRESHOLD = 20` messages, older turns are incrementally compressed into `conversation_summary` while keeping the most recent `KEEP_RECENT_MESSAGES = 5` verbatim.
 * **Deterministic Guardrails:**
+  * **RBAC & Anti-Spoofing:** Blocks non-HR/non-admin users from lifecycle workflows and non-managers from `decide_approval`, `/logs`, and `/analytics/summary`. Overwrites spoofed `approver_id` and `employee_id` arguments with the authenticated session identity.
+  * **Self-Service KB Bypass:** Multi-turn follow-ups (e.g., `"Casual Leave, 2027-01-26, 2027-01-27, Family Event."`) and direct self-service actions bypass `handle_kb_search` so policy docs cannot hijack active workflows.
   * **Mail MCP Gate & Isolation:** Blocks email workflows early when `MAIL_ENABLED=false` and prevents stale pending ticket/lookup states from hijacking active email turns.
   * **Employee Profile Isolation:** Queries for staff details route strictly to SQLite (`employee_lookup`) and bypass ChromaDB vector search.
-  * **Assignee Privacy & Status Filtering:** "Tickets assigned to me" requires an explicit Employee ID, filters strictly by `assigned_to = <EMP_ID>`, preserves `initial_query` across turns, and deterministically applies status filters (`excluding Done`, `non-completed`, `open`, `In Progress`).
-  * **Ticket Escalation Employee ID Switching:** While awaiting issue description (`awaiting_description`), users can supply a different Employee ID and the workflow explicitly confirms and persists the switch.
-  * **Completion Precondition & Notifications:** Moving a ticket to `Done` verifies Employee ID association, requires current status `== "In Progress"`, executes the JIRA transition before updating SQLite, and sends deduplicated completion emails via Mail MCP to both the creator and assignee (when `MAIL_ENABLED=true`).
+  * **Completion Precondition & Notifications:** Moving a ticket to `Done` verifies Employee ID association, requires current status `== "In Progress"`, executes the JIRA transition before updating SQLite, and sends deduplicated completion emails via Mail MCP.
 
-### 2.2 Modular Tools & Clients (`backend/src/tools/`, `backend/src/client/`)
+### 2.2 Leave Management & Approval Rules (`backend/src/database/leaves.py`, `backend/src/workflows/approval_service.py`)
+
+* **Weekend-Aware Business Days:** All leave requests compute working days strictly Monday–Friday via `count_business_days(start_date, end_date)`.
+* **Per-Year Balance Lookup:** Balances are queried for the leave request's target year (`start_date.year`) rather than defaulting to the current calendar year.
+* **Overlap Blocking:** `find_overlapping_leave_request()` blocks exact and partial date overlaps (`existing_start <= new_end AND existing_end >= new_start`) across both `PENDING` and `APPROVED` requests.
+* **Pending-Balance Accounting:** Rather than enforcing a blanket "one pending request" cap, `get_pending_leave_days()` sums working days across existing `PENDING` requests of the same `(employee_id, year, leave_type)`. New requests are blocked if `working_days > (remaining_days - already_pending_days)`.
+* **Atomic Deduction on Approval:** Leave days are deducted atomically inside SQLite only when an authorized manager approves the `LEAVE_REQUEST`, without creating a redundant `CORPHR-*` ticket. Non-leave approvals (e.g., `HARDWARE_UPGRADE`) auto-create the corresponding ticket upon approval.
+
+### 2.3 Modular Tools & Clients (`backend/src/tools/`, `backend/src/client/`)
 
 **Tools (`backend/src/tools/`):**
 * `triage_helpers.py` — Keyword-based IT/HR & priority triage, vague-request detection, and LLM-powered subject/description synthesis.
 * `kb_tools.py` — `knowledge_search_tool` (`hybrid_kb_search`).
 * `employee_tools.py` — `employee_lookup_tool` (SQLite directory lookup).
-* `ticket_tools.py` — `ticket_lookup_tool`, `create_ticket_tool`, and `complete_ticket_tool` with Jira enrichment and Mail MCP notifications (creation to creator; completion to both creator and assignee, deduplicated).
-* `email_tools.py` — `send_employee_email_tool` for user-initiated employee-to-employee emails via the Mail MCP sidecar.
+* `ticket_tools.py` — `ticket_lookup_tool`, `create_ticket_tool`, and `complete_ticket_tool` with Jira enrichment and Mail MCP notifications.
+* `self_service_tools.py` — `submit_leave_request_tool`, balance checks, expense claims, and HR letter requests.
+* `approval_tool.py` — `decide_approval_tool` for RBAC-guarded manager approvals/rejections.
+* `lifecycle_tool.py` — `trigger_lifecycle_workflow_tool` for HR/admin onboarding and offboarding fan-out.
+* `email_tools.py` — `send_employee_email_tool` for user-initiated employee-to-employee emails via Mail MCP.
 * `doc_tools.py` — `polish_document_tool` wrapper for the document refiner workflow.
 
 **Clients (`backend/src/client/`):**
 * `jira_client.py` — Jira Cloud REST API client for issue creation, lookup, assignment, and status transitions.
 * `mail_mcp_client.py` — Client connecting agent workflows to the standalone Mail MCP Server (`backend/mail_mcp_server.py`, port `8001`).
 
-### 2.3 Hybrid Knowledge Retrieval (`backend/src/knowledge/kb_ingestion.py`)
+### 2.4 Hybrid Knowledge Retrieval (`backend/src/knowledge/kb_ingestion.py`)
 
-* **Hybrid Scoring:** Combines dense vector similarity (**ChromaDB** cosine space, `alpha = 0.6`) with sparse lexical matching (**BM25**, `1 - alpha = 0.4`) so exact error codes (`ERR_TUNNEL_TIMEOUT`, `CORPIT-*`) and semantic policy questions both achieve high recall.
-* **Automatic Startup Sync:** Computes a SHA-256 manifest hash (`.kb_manifest.json`) over all `*.md` files in `backend/data/kb_docs/`. Any added, removed, or edited policy file automatically triggers clean ChromaDB re-indexing on startup.
-* **Local Grounded Citations:** Citations resolve directly to local Markdown file paths and section anchors rendered in `frontend/src/components/KbDocDrawer.tsx` (no external hallucinated URLs).
+* **Hybrid Scoring:** Combines dense vector similarity (**ChromaDB** cosine space, `alpha = 0.6`) with sparse lexical matching (**BM25**, `1 - alpha = 0.4`).
+* **Automatic Startup Sync:** Computes a SHA-256 manifest hash (`.kb_manifest.json`) over all `*.md` files in `backend/data/kb_docs/` and re-indexes on change.
+* **Local Grounded Citations:** Citations resolve directly to local Markdown file paths and section anchors rendered in `frontend/src/components/KbDocDrawer.tsx`.
 
-### 2.4 Human-in-the-Loop Document Polisher (`backend/src/workflows/`)
+### 2.5 Human-in-the-Loop Document Polisher (`backend/src/workflows/`)
 
-The Document Polisher is split into two focused modules:
 * **`doc_io.py`:** Handles parsing and exporting `.md`, `.txt`, and `.docx` files while preserving structure and formatting.
-* **`doc_refiner.py`:** Executes a 6-node stateful LangGraph pipeline with real-time NDJSON streaming:
-
-    START --> plan --> human_confirm_plan (LangGraph interrupt)
-                              |
-               +--------------+--------------+
-               |                             |
-         [approved=False]              [approved=True]
-               |                             |
-               v                             v
-        END (cancelled)         execute --> review --> judge
-                                   ^                     |
-                                   +--- (score < 8.5) ---+
-                                                         |
-                                                   (score >= 8.5)
-                                                         v
-                                                     grounding --> END
-
-| Step | Node | Description |
-| :--- | :--- | :--- |
-| **1** | `plan` | Analyzes spelling, grammar, tense consistency, pronoun agreement, and structure to generate a JSON edit plan. |
-| **2** | `human_confirm_plan` | Calls `langgraph.types.interrupt()`, persists state to `backend/data/sqlite-db/doc_refiner_checkpoints.db`, and pauses until resumed via `Command(resume={approved, edit_plan, notes})`. |
-| **3** | `execute` | Rewrites the document strictly following the confirmed plan while preserving `.docx` styles, Markdown structure, and protected tokens. |
-| **4** | `review` | Audits the rewritten draft against the original text for residual defects or semantic drift. |
-| **5** | `judge` | Scores editorial quality (`0.0-10.0`). If `score < 8.5` (up to `max_revisions = 2`), routes back to `execute` with targeted fixes. |
-| **6** | `grounding` | Extracts protected identifiers (`EMP*`, `CORPIT-*`, `CORPHR-*`, numbers, filenames) via regex and runs an LLM entailment check to guarantee zero hallucinations before export. |
-
-> **Error Handling:** Parse failures, unsupported extensions, or LLM timeouts are caught in `backend/api/main.py` and returned using structured error schemas defined in `backend/api/schemas.py`.
+* **`doc_refiner.py`:** Executes a 6-node stateful LangGraph pipeline (`plan -> human_confirm_plan -> execute -> review -> judge -> grounding`) with real-time NDJSON streaming.
 
 ---
 
-## 3. Data Model (`backend/src/database/db.py`)
+## 3. Data Model (`backend/src/database/`)
 
-All relational state is persisted in SQLite (`backend/data/sqlite-db/it_ops.db`) with foreign key enforcement (`PRAGMA foreign_keys = ON`) and transactional context management.
+All relational state is persisted in SQLite (`backend/data/sqlite-db/it_ops.db`) with foreign key enforcement (`PRAGMA foreign_keys = ON`) and transactional context management via `connection.py` and `schema.py`, re-exported through the `db.py` facade.
 
-| Table | Primary Key | Key Columns | Purpose |
-| :--- | :--- | :--- | :--- |
-| **`employees`** | `employee_id` | `full_name`, `email`, `phone_number`, `address`, `department`, `role_title`, `location`, `is_support_agent`, `is_working_today`, `jira_account_id` | Employee directory, shift availability, and JIRA account mapping. |
-| **`tickets`** | `ticket_id` | `employee_id (FK)`, `support_team`, `category`, `priority`, `subject`, `description`, `status` (`Open` -> `In Progress` -> `Done`), `assigned_to (FK)`, `assignment_reason`, `created_at`, `jira_issue_key` | Local mirror of IT (`CORPIT-*`) and HR (`CORPHR-*`) support tickets. |
-| **`document_jobs`** | `job_id` | `employee_id`, `original_filename`, `input_path`, `output_path`, `tone_target`, `status`, `judge_score`, `grounding_verified`, `revision_count`, `result_json`, `error_message`, `created_at` | Audit log, quality metrics, and file paths for Document Polisher runs. |
+| Table | Module | Primary Key | Key Columns | Purpose |
+| :--- | :--- | :--- | :--- | :--- |
+| **`employees`** | `employees.py` | `employee_id` | `full_name`, `email`, `phone_number`, `address`, `department`, `role_title`, `location`, `is_support_agent`, `is_working_today`, `jira_account_id` | Employee directory, shift availability, and JIRA account mapping. |
+| **`tickets`** | `tickets.py` | `ticket_id` | `employee_id (FK)`, `support_team`, `category`, `priority`, `subject`, `description`, `status` (`Open` -> `In Progress` -> `Done`), `assigned_to (FK)`, `assignment_reason`, `created_at`, `sla_due_at`, `jira_issue_key` | Local mirror of IT (`CORPIT-*`) and HR (`CORPHR-*`) support tickets and SLA timestamps. |
+| **`pending_approvals`** | `approvals.py` | `approval_id` | `requester_id (FK)`, `approver_id (FK)`, `request_type`, `title`, `justification`, `payload_json`, `status` (`PENDING` -> `APPROVED` / `REJECTED`), `decision_comment`, `created_at` | Stores manager-approval chains (`LEAVE_REQUEST`, `HARDWARE_UPGRADE`, etc.) and feeds overlap & pending-day checks. |
+| **`leave_balances`** | `leaves.py` | `(employee_id, year, leave_type)` | `allocated_days`, `used_days`, `remaining_days` | Per-year leave ledger (`CSL`, `PL`). Deducted atomically only when a `LEAVE_REQUEST` is `APPROVED`. |
+| **`document_jobs`** | `documents.py` | `job_id` | `employee_id`, `original_filename`, `input_path`, `output_path`, `tone_target`, `status`, `judge_score`, `grounding_verified`, `revision_count`, `result_json`, `error_message`, `created_at` | Audit log, quality metrics, and file paths for Document Polisher runs. |
+
+* **`analytics.py`** provides read-only aggregation queries across `tickets`, `pending_approvals`, and SLA compliance metrics for the dashboard.
 
 ---
 
@@ -160,6 +148,7 @@ External network calls use `pybreaker` circuit breakers (`fail_max=3`, `reset_ti
 
 ## 5. Consistency & Observability
 
-* **Two-Phase JIRA Synchronization:** Both `batch_assigner.py` and ticket completion workflows apply JIRA Cloud assignee/status transitions *before* committing state changes to SQLite. If JIRA rejects a transition, SQLite rolls back/skips so local and remote states never diverge.
-* **Structured Telemetry & Dashboards:** Every node, tool call, latency measurement, and token count is logged as structured JSONL in `backend/logs/`, visualized in `frontend/src/components/ObservabilityDashboard.tsx` (Recharts KPIs, token/cost/latency charts), and optionally traced in **LangSmith**.
-* **Automated Startup Lifespan:** `backend/api/main.py` initializes SQLite (`init_db()`), syncs ChromaDB policy vectors (`ingest_knowledge_base()`), starts the background batch scheduler, and compiles the LangGraph checkpointer automatically on boot.
+* **Two-Phase JIRA Synchronization:** Both `batch_assigner.py` and ticket completion workflows apply JIRA Cloud assignee/status transitions *before* committing state changes to SQLite.
+* **Idempotent SLA Alerts:** `sla_monitor.py` tracks warned/breached notifications so repeated sweeps never send duplicate warning or breach emails.
+* **Structured Telemetry & Dashboards:** Every node, tool call, latency measurement, and token count is logged as structured JSONL in `backend/logs/`, visualized in `frontend/src/components/ObservabilityDashboard.tsx` and `AnalyticsCards.tsx`, and optionally traced in **LangSmith**.
+* **Automated Startup Lifespan:** `backend/api/main.py` initializes SQLite (`init_db()`), syncs ChromaDB policy vectors (`ingest_knowledge_base()`), starts the background batch/SLA scheduler, and compiles the LangGraph checkpointer automatically on boot.

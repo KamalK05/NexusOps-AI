@@ -25,10 +25,10 @@ This guide outlines how to deploy **NexusOps** (decoupled FastAPI backend + Mail
 
 ### Why This Architecture Fits NexusOps
 1. **Stateful SQLite + ChromaDB Persistence:** Mounting **Amazon EFS** access points at `/app/data` and `/app/logs` ensures SQLite databases (`it_ops.db`, `checkpoints.db`, `doc_refiner_checkpoints.db`), uploaded documents, ChromaDB vector indexes, and daily JSONL audit logs survive container restarts and deployments.
-2. **KB Docs Seeding:** `backend/Dockerfile` copies `backend/data/kb_docs/` into `/app/data/kb_docs`. If you mount an empty EFS volume at `/app/data` on first boot, either copy `backend/data/kb_docs/` into EFS once or update `backend/Dockerfile` to copy to `/app/seed_kb_docs/` and set `KB_DOCS_DIR=/app/seed_kb_docs` so the EFS mount never masks your Markdown policy documents.
-3. **Single-Worker Consistency:** Run `nexusops-api` with `desiredCount = 1` so SQLite write locks and the embedded background batch assigner thread run safely without duplicate sweeps.
+2. **KB Docs Seeding:** `backend/Dockerfile` copies `backend/data/kb_docs/` into `/app/data/kb_docs`. If you mount an empty EFS volume at `/app/data` on first boot, either copy `backend/data/kb_docs/` into EFS once or set `KB_DOCS_DIR=/app/seed_kb_docs` so the EFS mount never masks your Markdown policy documents (keeping the 18-case golden retrieval policies in sync on deploy).
+3. **Single-Worker Consistency:** Run `nexusops-api` with `desiredCount = 1` so SQLite write locks, the embedded background **batch ticket assigner** (`batch_assigner.py`), and the **SLA warning/breach monitor** (`sla_monitor.py`) run safely without duplicate sweeps.
 4. **Mail MCP Sidecar Pattern (No Public Port Needed):** Running `nexusops-mail-mcp` as a **sidecar container inside the same ECS task** as `nexusops-api` lets both containers share the `awsvpc` loopback interface. `nexusops-api` calls `MAIL_MCP_URL=http://127.0.0.1:8001/mcp` privately with zero extra ALB rules, service discovery setup, or public exposure.
-5. **Stateless React + Nginx Frontend:** Because the React app is compiled to static files and served by Nginx on port `80`, there are no WebSockets and **no ALB sticky sessions** are required. Same-origin `/api/v1/*` calls route cleanly through the ALB (note that `frontend/nginx.conf` proxies `/api/*` for local Docker Compose, while the ALB handles that routing in AWS).
+5. **Stateless React + Nginx Frontend:** Because the React app is compiled to static files and served by Nginx on port `80`, there are no WebSockets and **no ALB sticky sessions** are required. Same-origin `/api/v1/*` calls route cleanly through the ALB.
 
 ---
 
@@ -61,7 +61,7 @@ This guide outlines how to deploy **NexusOps** (decoupled FastAPI backend + Mail
       -t $AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/nexusops-ui:latest --push frontend/
 
 ### Step 2: Store API Keys & SMTP Credentials in AWS Secrets Manager
-Include `OPENAI_API_KEY`, `GOOGLE_API_KEY` (dedicated Gemini Judge & fallback provider), `JIRA_API_TOKEN`, `LANGSMITH_API_KEY`, `JWT_SECRET_KEY`, and `SMTP_PASSWORD`:
+Include `OPENAI_API_KEY`, `GOOGLE_API_KEY`, `JIRA_API_TOKEN`, `LANGSMITH_API_KEY`, `JWT_SECRET_KEY`, and `SMTP_PASSWORD`:
 
     aws secretsmanager create-secret \
       --name nexusops/prod/secrets \
@@ -111,7 +111,7 @@ Include `OPENAI_API_KEY`, `GOOGLE_API_KEY` (dedicated Gemini Judge & fallback pr
    * Image: `$AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/nexusops-mail-mcp:latest`
    * Port mapping: `8001` *(internal loopback only; do **not** attach to the ALB)*
    * Secrets injected from `nexusops/prod/secrets`: `SMTP_PASSWORD`
-   * Environment variables:
+   * Environment variables (powers ticket, approval-chain, lifecycle, and SLA breach alerts):
      * `FASTMCP_HOST=0.0.0.0`
      * `FASTMCP_PORT=8001`
      * `MAIL_ENABLED=true`

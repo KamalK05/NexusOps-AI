@@ -20,7 +20,6 @@ def isolated_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     db_file = tmp_path / "test.db"
     init_db(db_file)
     monkeypatch.setattr("src.config.config.settings.db_path", db_file)
-    monkeypatch.setattr("src.database.db.settings.db_path", db_file)
     monkeypatch.setattr("src.tools.settings.db_path", db_file)
     monkeypatch.setattr("src.client.jira_client.settings.jira_enabled", False)
     return db_file

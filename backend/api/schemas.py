@@ -92,3 +92,28 @@ class LoginResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
     user: AuthUser
+
+class CreateApprovalRequest(BaseModel):
+    """Payload for submitting a new HiTL approval request."""
+
+    approver_id: str = Field(default="ADMIN001", min_length=1, description="Designated approver Employee ID")
+    request_type: str = Field(..., min_length=1, description="e.g., HARDWARE_UPGRADE, JIT_ACCESS, LEAVE_EXCEPTION")
+    title: str = Field(..., min_length=2, max_length=160)
+    justification: str = Field(..., min_length=2, max_length=2000)
+    payload: dict[str, Any] = Field(default_factory=dict, description="Optional ticket/action metadata")
+
+
+class DecideApprovalRequest(BaseModel):
+    """Payload for approving or rejecting a pending approval request."""
+
+    decision: str = Field(..., description="'APPROVED' or 'REJECTED'")
+    comment: str = Field(default="", description="Optional decision comment")
+
+
+class LifecycleRequest(BaseModel):
+    """Payload for triggering an onboarding or offboarding fan-out workflow."""
+
+    action: str = Field(..., description="'ONBOARDING' or 'OFFBOARDING'")
+    employee_id: str = Field(..., min_length=1, description="Target Employee ID")
+    effective_date: str = Field(..., min_length=1, description="YYYY-MM-DD start or last working day")
+    notes: str = Field(default="", description="Optional HR notes")

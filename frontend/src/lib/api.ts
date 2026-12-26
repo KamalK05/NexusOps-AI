@@ -282,3 +282,73 @@ export async function streamNdjson(
     onEvent(JSON.parse(buffer.trim()))
   }
 }
+
+export interface ApprovalItem {
+  approval_id: string
+  requester_id: string
+  requester_name?: string
+  approver_id: string
+  approver_name?: string
+  request_type: string
+  title: string
+  justification: string
+  status: 'PENDING' | 'APPROVED' | 'REJECTED' | string
+  decision_comment?: string | null
+  created_at: string
+  decided_at?: string | null
+}
+
+export async function fetchApprovals(
+  scope: 'all' | 'pending_for_me' | 'my_requests' = 'all',
+): Promise<ApprovalItem[]> {
+  const res = await apiFetch(`/api/v1/approvals?scope=${encodeURIComponent(scope)}`)
+  if (!res.ok) throw new Error('Failed to load approvals')
+  return res.json()
+}
+
+export async function decideApproval(
+  approvalId: string,
+  decision: 'APPROVED' | 'REJECTED',
+  comment = '',
+): Promise<{ approval: ApprovalItem; created_ticket?: Ticket | null }> {
+  const res = await apiFetch(`/api/v1/approvals/${encodeURIComponent(approvalId)}/decide`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ decision, comment }),
+  })
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}))
+    throw new Error(err.detail || `Failed to submit decision (${res.status})`)
+  }
+  return res.json()
+}
+
+export interface OpsAnalyticsSummary {
+  tickets: {
+    total: number
+    by_status: Record<string, number>
+    by_team: Record<string, number>
+    by_priority: Record<string, number>
+  }
+  sla: {
+    compliance_pct: number
+    warned: number
+    breached: number
+  }
+  approvals: {
+    total: number
+    by_status: Record<string, number>
+  }
+  documents: {
+    total_jobs: number
+    completed_jobs: number
+    avg_judge_score: number
+    grounding_rate_pct: number
+  }
+}
+
+export async function fetchAnalyticsSummary(): Promise<OpsAnalyticsSummary> {
+  const res = await apiFetch('/api/v1/analytics/summary')
+  if (!res.ok) throw new Error('Failed to load analytics summary')
+  return res.json()
+}

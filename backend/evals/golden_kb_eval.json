@@ -8,6 +8,14 @@
     "expected_file": "leave_pto_attendance_policy.md"
   },
   {
+    "query": "How many casual and privilege days do I get each year?",
+    "expected_file": "leave_pto_attendance_policy.md"
+  },
+  {
+    "query": "Can I carry forward unused vacation days to next year?",
+    "expected_file": "leave_pto_attendance_policy.md"
+  },
+  {
     "query": "How do payroll, tax, and reimbursement claims work?",
     "expected_file": "payroll_tax_reimbursement_policy.md"
   },
@@ -16,11 +24,19 @@
     "expected_file": "sso_okta_mfa_access_policy.md"
   },
   {
+    "query": "I lost my authenticator device and need to reset login access",
+    "expected_file": "sso_okta_mfa_access_policy.md"
+  },
+  {
     "query": "How do I request laptop hardware or software provisioning?",
     "expected_file": "laptop_hardware_software_provisioning.md"
   },
   {
     "query": "What is the remote and hybrid work policy?",
+    "expected_file": "remote_hybrid_work_policy.md"
+  },
+  {
+    "query": "How many days a week am I allowed to work from home?",
     "expected_file": "remote_hybrid_work_policy.md"
   },
   {
@@ -44,7 +60,15 @@
     "expected_file": "onboarding_offboarding_exit_policy.md"
   },
   {
+    "query": "What checklist runs when an employee resigns or leaves?",
+    "expected_file": "onboarding_offboarding_exit_policy.md"
+  },
+  {
     "query": "What is the travel expense reimbursement policy?",
+    "expected_file": "travel_expense_reimbursement_policy.md"
+  },
+  {
+    "query": "Can I claim hotel and flight receipts from a client trip?",
     "expected_file": "travel_expense_reimbursement_policy.md"
   }
 ]

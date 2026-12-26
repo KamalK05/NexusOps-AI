@@ -137,6 +137,62 @@ def agent_decision_node(state: AssistantState, config: RunnableConfig) -> dict[s
                 "last_intent": "direct_response",
             }
 
+    # Bypass deterministic KB search when user is submitting or checking a self-service request
+    _lower = latest_text.strip().lower()
+    _last_ai = next(
+        (
+            str(m.content).lower()
+            for m in reversed(all_messages[:-1])
+            if getattr(m, "type", None) == "ai" and m.content
+        ),
+        "",
+    )
+    is_followup_self_service = any(
+        prompt_cue in _last_ai
+        for prompt_cue in (
+            "submit your leave request",
+            "submit your expense",
+            "provide the following details to submit",
+            "reason for leave",
+            "expense details",
+        )
+    )
+
+    is_self_service_action = is_followup_self_service or any(
+        phrase in _lower
+        for phrase in (
+            "apply for",
+            "apply leave",
+            "request leave",
+            "take leave",
+            "casual leave",
+            "sick leave",
+            "earned leave",
+            "privilege leave",
+            "claim expense",
+            "submit expense",
+            "reimbursement",
+            "expense claim",
+            "need an employment verification",
+            "need a salary certificate",
+            "need an address proof",
+            "need an noc",
+            "hr letter",
+            "request letter",
+            "status of my leave",
+            "status of my approval",
+            "leave approval",
+            "my approval",
+            "pending approval",
+            "approval status",
+            "apr-",
+            "leave balance",
+            "my leave balance",
+            "remaining leave",
+            "how many leaves",
+        )
+    )
+
     for result in (
         handle_mail_disabled_gate(
             is_post_tool_return=is_post_tool_return,
@@ -192,7 +248,9 @@ def agent_decision_node(state: AssistantState, config: RunnableConfig) -> dict[s
             tool_events=tool_events,
             token_log=token_log,
         ),
-        handle_kb_search(
+        None
+        if is_self_service_action
+        else handle_kb_search(
             latest_text=latest_text,
             emp_id=emp_id,
             thread_id=thread_id,
@@ -274,6 +332,82 @@ def agent_decision_node(state: AssistantState, config: RunnableConfig) -> dict[s
             "error_message": str(exc),
             "last_intent": "error_fallback",
         }
+
+    # Deterministic guardrails: enforce RBAC, prevent double tool calls, and block ID spoofing
+    role_title = str((emp_profile or {}).get("role_title") or "")
+    is_hr = str((emp_profile or {}).get("department") or "").strip().upper() == "HR"
+    is_admin = bool((emp_profile or {}).get("is_admin"))
+    is_manager = is_admin or any(
+        k in role_title.lower() for k in ("manager", "lead", "head", "director", "ceo", "vp", "chief")
+    )
+
+    if getattr(ai_resp, "tool_calls", None):
+        names = {tc.get("name") for tc in ai_resp.tool_calls}
+
+        if "trigger_lifecycle_workflow" in names and "create_ticket" in names:
+            ai_resp.tool_calls = [
+                tc for tc in ai_resp.tool_calls if tc.get("name") != "create_ticket"
+            ]
+            steps = _append_step(
+                steps,
+                "Lifecycle Guard",
+                "Dropped redundant create_ticket alongside trigger_lifecycle_workflow",
+                emp_id,
+            )
+
+        if "trigger_lifecycle_workflow" in names and not (is_hr or is_admin):
+            steps = _append_step(
+                steps,
+                "RBAC Guard",
+                f"Blocked trigger_lifecycle_workflow for non-HR user {emp_id}",
+                emp_id,
+            )
+            return {
+                "messages": [
+                    AIMessage(
+                        content=(
+                            "Access denied: Only **HR** team members or **Admins** can initiate "
+                            "onboarding or offboarding workflows. No tickets or emails were created."
+                        )
+                    )
+                ],
+                "flow_steps": steps,
+                "last_intent": "rbac_denied",
+            }
+
+        if "decide_approval" in names:
+            if not is_manager:
+                steps = _append_step(
+                    steps,
+                    "RBAC Guard",
+                    f"Blocked decide_approval for non-manager user {emp_id}",
+                    emp_id,
+                )
+                return {
+                    "messages": [
+                        AIMessage(
+                            content=(
+                                "Access denied: Only **Managers** (IT/HR) or **Admins** can approve "
+                                "or reject approval requests."
+                            )
+                        )
+                    ],
+                    "flow_steps": steps,
+                    "last_intent": "rbac_denied",
+                }
+            for tc in ai_resp.tool_calls:
+                if tc.get("name") == "decide_approval" and isinstance(tc.get("args"), dict):
+                    tc["args"]["approver_id"] = emp_id
+
+        # Anti-spoofing guard for self-service leave, expense, HR letter, and balance requests
+        for tc in ai_resp.tool_calls:
+            if tc.get("name") in {
+                "submit_leave_request",
+                "submit_expense_request",
+                "request_hr_letter",
+                "check_leave_balance",
+            } and isinstance(tc.get("args"), dict):
+                tc["args"]["employee_id"] = emp_id
 
     if isinstance(ai_resp.content, str) and combined_mapping:
         ai_resp.content = pii_redactor.restore(ai_resp.content, combined_mapping)

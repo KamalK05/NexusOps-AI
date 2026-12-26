@@ -24,6 +24,9 @@ from api.schemas import (
     LoginResponse,
     SessionStateResponse,
     TokenSummary,
+    CreateApprovalRequest,
+    DecideApprovalRequest,
+    LifecycleRequest,
 )
 from src.batch.batch_assigner import (
     get_last_batch_report,
@@ -49,18 +52,23 @@ from src.database.db import (
     list_document_jobs,
     list_employees,
     lookup_tickets,
+    list_approvals,
+    get_ops_analytics,
+    get_team_employee_ids,
 )
 from src.graph import build_assistant_graph, create_sqlite_checkpointer
 from src.knowledge.kb_ingestion import ingest_knowledge_base
 from src.knowledge.kb_viewer import list_kb_markdown_files, read_kb_document
 from src.logging.logger import get_logger, read_daily_logs
 from src.security.auth import create_access_token, get_current_user, verify_password
+from src.workflows.approval_service import resolve_approval, submit_approval
 from src.workflows.doc_io import SUPPORTED_EXTENSIONS
 from src.workflows.doc_refiner import (
     run_document_polishing_workflow,
     stream_execute_phase,
     stream_plan_phase,
 )
+from src.workflows.lifecycle_service import run_lifecycle_workflow
 
 logger = get_logger("it_ops.api", settings.log_dir, settings.log_level)
 
@@ -115,6 +123,25 @@ def _is_mail_mcp_reachable(timeout: float = 0.5) -> bool:
             return True
     except OSError:
         return False
+
+
+def _is_manager_or_admin(user: dict[str, Any]) -> bool:
+    if user.get("is_admin"):
+        return True
+    role = str(user.get("role_title") or "").lower()
+    if any(k in role for k in ("manager", "lead", "head", "director", "ceo", "vp", "chief")):
+        return True
+    # DB-backed fallback: anyone with active direct reports in employee_reporting
+    emp_id = user.get("employee_id")
+    if emp_id:
+        return bool(get_team_employee_ids(emp_id, include_self=False))
+    return False
+
+def _is_org_wide_viewer(user: dict[str, Any]) -> bool:
+    if user.get("is_admin"):
+        return True
+    role = str(user.get("role_title") or "").lower()
+    return any(k in role for k in ("ceo", "chief", "vp"))
 
 
 @app.get("/health", response_model=HealthResponse, tags=["System"])
@@ -669,9 +696,35 @@ def get_daily_logs(
     employee_id: str | None = Query(default=None),
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> str:
-    """Exports today's structured log entries. Admins can view all or filter by employee_id."""
-    effective_filter = employee_id if current_user.get("is_admin") else current_user["employee_id"]
-    return read_daily_logs(settings.log_dir, employee_id_filter=effective_filter or None)
+    """Exports today's structured log entries scoped to org (Admin/CEO) or manager's reporting team."""
+    if not _is_manager_or_admin(current_user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only Managers or Admins can view operational logs.",
+        )
+
+    if _is_org_wide_viewer(current_user):
+        return read_daily_logs(settings.log_dir, employee_id_filter=employee_id or None)
+
+    team_ids = {eid.upper() for eid in get_team_employee_ids(current_user["employee_id"], include_self=True)}
+    if employee_id:
+        requested = employee_id.strip().upper()
+        if requested not in team_ids:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Employee '{requested}' is not in your reporting team.",
+            )
+        return read_daily_logs(settings.log_dir, employee_id_filter=requested)
+
+    # Collect logs for every member of the manager's team
+    raw_all = read_daily_logs(settings.log_dir, employee_id_filter=None)
+    filtered_lines = [
+        line for line in raw_all.splitlines()
+        if any(eid in line.upper() for eid in team_ids)
+    ]
+    if not filtered_lines:
+        return f"No log entries matching team {sorted(team_ids)}."
+    return "\n".join(filtered_lines)
 
 
 @app.get("/api/v1/batch/status", tags=["Batch Worker"])
@@ -693,3 +746,111 @@ def trigger_batch_sweep(
             detail="Admin privileges required to trigger a batch sweep.",
         )
     return run_batch_ticket_assignment()
+
+@app.get("/api/v1/approvals", tags=["Approvals"])
+def get_approvals(
+    scope: str = Query(default="all", description="'pending_for_me', 'my_requests', or 'all'"),
+    status_filter: str | None = Query(default=None, alias="status"),
+    current_user: dict[str, Any] = Depends(get_current_user),
+) -> list[dict[str, Any]]:
+    """Lists HiTL approval requests scoped to the authenticated user (admins can view all)."""
+    me = current_user["employee_id"]
+    if scope == "pending_for_me":
+        return list_approvals(approver_id=me, status=status_filter or "PENDING")
+    if scope == "my_requests":
+        return list_approvals(requester_id=me, status=status_filter)
+    if current_user.get("is_admin"):
+        return list_approvals(status=status_filter)
+    # Non-admins see requests where they are either requester or approver
+    seen: dict[str, dict[str, Any]] = {}
+    for item in list_approvals(approver_id=me, status=status_filter) + list_approvals(
+        requester_id=me, status=status_filter
+    ):
+        seen[item["approval_id"]] = item
+    return sorted(seen.values(), key=lambda x: x.get("created_at", ""), reverse=True)
+
+
+@app.post("/api/v1/approvals", tags=["Approvals"])
+def create_approval(
+    payload: CreateApprovalRequest,
+    current_user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Creates a PENDING approval request and emails the designated approver via mail-mcp."""
+    if not get_employee(payload.approver_id):
+        raise HTTPException(status_code=404, detail=f"Approver '{payload.approver_id}' not found.")
+    return submit_approval(
+        requester_id=current_user["employee_id"],
+        approver_id=payload.approver_id,
+        request_type=payload.request_type,
+        title=payload.title,
+        justification=payload.justification,
+        payload=payload.payload,
+    )
+
+
+@app.post("/api/v1/approvals/{approval_id}/decide", tags=["Approvals"])
+def decide_approval(
+    approval_id: str,
+    payload: DecideApprovalRequest,
+    current_user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Approves or rejects a PENDING request (Managers & Admins only) and auto-creates a ticket if approved."""
+    if not _is_manager_or_admin(current_user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only Managers or Admins can approve or reject requests.",
+        )
+    try:
+        return resolve_approval(
+            approval_id=approval_id,
+            approver_id=current_user["employee_id"],
+            decision=payload.decision,
+            comment=payload.comment,
+        )
+    except ValueError as exc:
+        msg = str(exc)
+        code = 403 if "not authorized" in msg.lower() else (404 if "not found" in msg.lower() else 400)
+        raise HTTPException(status_code=code, detail=msg) from exc
+
+
+@app.get("/api/v1/analytics/summary", tags=["Analytics"])
+def analytics_summary(
+    current_user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Returns operational KPIs scoped to org (Admin/CEO) or manager's department/team."""
+    if not _is_manager_or_admin(current_user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only Managers or Admins can view operational analytics.",
+        )
+
+    if _is_org_wide_viewer(current_user):
+        return get_ops_analytics()
+
+    team_scope = str(current_user.get("department") or "").strip().upper() or None
+    team_ids = get_team_employee_ids(current_user["employee_id"], include_self=True)
+    return get_ops_analytics(support_team=team_scope, allowed_employee_ids=team_ids)
+
+
+@app.post("/api/v1/workflows/lifecycle", tags=["Lifecycle"])
+def trigger_lifecycle_workflow(
+    payload: LifecycleRequest,
+    current_user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Triggers an HR Onboarding or Offboarding workflow (Admin or HR only)."""
+    is_hr = str(current_user.get("department") or "").strip().upper() == "HR"
+    if not current_user.get("is_admin") and not is_hr:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only Admin or HR users can trigger onboarding/offboarding workflows.",
+        )
+    try:
+        return run_lifecycle_workflow(
+            action=payload.action,
+            employee_id=payload.employee_id,
+            effective_date=payload.effective_date,
+            triggered_by=current_user["employee_id"],
+            notes=payload.notes,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc

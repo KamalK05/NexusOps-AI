@@ -36,3 +36,4 @@ tests/
 evals/
 sample_docs/
 *.md
+!backend/data/kb_docs/*.md

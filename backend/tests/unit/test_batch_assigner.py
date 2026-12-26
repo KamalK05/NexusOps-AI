@@ -21,7 +21,7 @@ def test_deterministic_best_agent_picks_lowest_load():
 def test_run_batch_ticket_assignment_offline_sqlite(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     db_file = tmp_path / "batch_test.db"
     init_db(db_file)
-    monkeypatch.setattr("src.database.db.settings.db_path", db_file)
+    monkeypatch.setattr("src.config.config.settings.db_path", db_file)
     monkeypatch.setattr("src.batch.batch_assigner.is_jira_configured", lambda: False)
     monkeypatch.setattr("src.batch.batch_assigner.notify_ticket_assigned", lambda **kwargs: None)
     import src.database.db as db_mod
