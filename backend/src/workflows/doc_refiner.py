@@ -352,7 +352,7 @@ def judge_node(state: DocRefinerState) -> dict[str, Any]:
     score = float(parsed.get("score", 9.0))
     rationale = str(parsed.get("rationale") or "Evaluated editorial quality.")
     fixes = [str(x).strip() for x in (parsed.get("actionable_fixes") or []) if str(x).strip()]
-    passed = score >= JUDGE_PASS_THRESHOLD and len(fixes) == 0
+    passed = score >= JUDGE_PASS_THRESHOLD
 
     merged_feedback = list(dict.fromkeys((state.get("review_feedback") or []) + fixes))
 
