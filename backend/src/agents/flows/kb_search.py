@@ -23,6 +23,30 @@ LIFECYCLE_ACTION_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Policy / informational phrasing should NOT trigger a ticket escalation prompt
+# unless the user also mentions an explicit failure or problem symptom.
+POLICY_CUE_RE = re.compile(
+    r"\b(policy|policies|guideline|guidelines|handbook|rules?|procedure|sop|compliance|eligibility)\b",
+    re.IGNORECASE,
+)
+FAILURE_CUE_RE = re.compile(
+    r"\b(not\s+working|isn't\s+working|broken|fail(?:ed|ing|ure)?|error|timeout|timed?\s*out|"
+    r"blocked|cannot|can't|unable\s+to|drop(?:ping|ped)?|disconnect(?:ed|ing)?|down|crash(?:ed|ing)?|"
+    r"issue|problem|bug|locked\s+out|denied|stuck)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_actionable_issue(text: str) -> bool:
+    """Return True only when the query describes an actual problem, not a pure policy lookup."""
+    txt = (text or "").strip()
+    if not txt:
+        return False
+    # If the user is asking about a policy/guideline without mentioning a failure, treat as pure policy Q&A
+    if (_is_pure_policy_query(txt) or POLICY_CUE_RE.search(txt)) and not FAILURE_CUE_RE.search(txt):
+        return False
+    return bool(_is_unresolved_issue_query(txt))
+
 
 def handle_kb_search(
     *,
@@ -40,12 +64,12 @@ def handle_kb_search(
         is_post_tool_return
         or is_email_flow_active
         or LIFECYCLE_ACTION_RE.search(latest_text or "")
-        or not (_is_unresolved_issue_query(latest_text) or _is_pure_policy_query(latest_text))
+        or not (_is_unresolved_issue_query(latest_text) or _is_pure_policy_query(latest_text) or POLICY_CUE_RE.search(latest_text or ""))
         or _extract_ticket_id(latest_text)
     ):
         return None
 
-    is_issue = _is_unresolved_issue_query(latest_text)
+    is_issue = _is_actionable_issue(latest_text)
     t_kb = time.perf_counter()
     articles = hybrid_kb_search(query=latest_text, top_k=3)
     kb_latency_ms = round((time.perf_counter() - t_kb) * 1000, 2)
