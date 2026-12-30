@@ -9,6 +9,7 @@ import socket
 from typing import Any
 from urllib.parse import urlparse
 
+from api.webhooks import router as webhooks_router
 from fastapi import Body, Depends, FastAPI, File, Form, HTTPException, Query, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
@@ -56,6 +57,7 @@ from src.database.db import (
     get_ops_analytics,
     get_team_employee_ids,
 )
+from src.database.telemetry import init_telemetry_table
 from src.graph import build_assistant_graph, create_sqlite_checkpointer
 from src.knowledge.kb_ingestion import ingest_knowledge_base
 from src.knowledge.kb_viewer import list_kb_markdown_files, read_kb_document
@@ -78,6 +80,7 @@ async def lifespan(app: FastAPI):
     """Initializes SQLite, ChromaDB KB vectors, and compiled LangGraph once on API startup."""
     settings.configure_langsmith()
     init_db()
+    init_telemetry_table(settings.db_path)
     ingest_knowledge_base(force_rebuild=False)
     if settings.enable_embedded_batch_worker:
         start_background_batch_scheduler(interval_seconds=settings.batch_interval_seconds)
@@ -93,6 +96,8 @@ app = FastAPI(
     description="Decoupled REST API for LangGraph agent execution, ticket/employee management, KB docs, HITL document polishing, and batch dispatch.",
     lifespan=lifespan,
 )
+
+app.include_router(webhooks_router)
 
 app.add_middleware(
     CORSMiddleware,
@@ -694,9 +699,11 @@ def download_polished_document(
 @app.get("/api/v1/logs", response_class=PlainTextResponse, tags=["Observability"])
 def get_daily_logs(
     employee_id: str | None = Query(default=None),
+    date_str: str | None = Query(default=None, alias="date"),
+    limit: int = Query(default=500, ge=1, le=2000),
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> str:
-    """Exports today's structured log entries scoped to org (Admin/CEO) or manager's reporting team."""
+    """Exports structured telemetry JSONL from SQLite scoped to org (Admin/CEO) or manager's reporting team."""
     if not _is_manager_or_admin(current_user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -704,27 +711,34 @@ def get_daily_logs(
         )
 
     if _is_org_wide_viewer(current_user):
-        return read_daily_logs(settings.log_dir, employee_id_filter=employee_id or None)
+        return read_daily_logs(
+            settings.log_dir,
+            date_str=date_str,
+            employee_id_filter=employee_id or None,
+            limit=limit,
+        )
 
-    team_ids = {eid.upper() for eid in get_team_employee_ids(current_user["employee_id"], include_self=True)}
+    team_ids = [eid.upper() for eid in get_team_employee_ids(current_user["employee_id"], include_self=True)]
     if employee_id:
         requested = employee_id.strip().upper()
-        if requested not in team_ids:
+        if requested not in set(team_ids):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"Employee '{requested}' is not in your reporting team.",
             )
-        return read_daily_logs(settings.log_dir, employee_id_filter=requested)
+        return read_daily_logs(
+            settings.log_dir,
+            date_str=date_str,
+            employee_id_filter=requested,
+            limit=limit,
+        )
 
-    # Collect logs for every member of the manager's team
-    raw_all = read_daily_logs(settings.log_dir, employee_id_filter=None)
-    filtered_lines = [
-        line for line in raw_all.splitlines()
-        if any(eid in line.upper() for eid in team_ids)
-    ]
-    if not filtered_lines:
-        return f"No log entries matching team {sorted(team_ids)}."
-    return "\n".join(filtered_lines)
+    return read_daily_logs(
+        settings.log_dir,
+        date_str=date_str,
+        employee_ids=team_ids,
+        limit=limit,
+    )
 
 
 @app.get("/api/v1/batch/status", tags=["Batch Worker"])

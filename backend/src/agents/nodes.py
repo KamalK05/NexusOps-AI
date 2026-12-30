@@ -25,6 +25,7 @@ from src.agents.helpers import (
     _extract_ticket_id,
     _select_model_window,
 )
+from src.agents.intent_router import classify_intent
 from src.agents.prompts import SYSTEM_PROMPT
 from src.config.config import settings
 from src.database.db import get_employee, lookup_tickets
@@ -186,8 +187,6 @@ def agent_decision_node(state: AssistantState, config: RunnableConfig) -> dict[s
                 "last_intent": "direct_response",
             }
 
-    # Bypass deterministic KB search when user is submitting or checking a self-service request
-    _lower = latest_text.strip().lower()
     _last_ai = next(
         (
             str(m.content).lower()
@@ -196,51 +195,27 @@ def agent_decision_node(state: AssistantState, config: RunnableConfig) -> dict[s
         ),
         "",
     )
-    is_followup_self_service = any(
-        prompt_cue in _last_ai
-        for prompt_cue in (
-            "submit your leave request",
-            "submit your expense",
-            "provide the following details to submit",
-            "reason for leave",
-            "expense details",
-        )
-    )
 
-    is_self_service_action = is_followup_self_service or any(
-        phrase in _lower
-        for phrase in (
-            "apply for",
-            "apply leave",
-            "request leave",
-            "take leave",
-            "casual leave",
-            "sick leave",
-            "earned leave",
-            "privilege leave",
-            "claim expense",
-            "submit expense",
-            "reimbursement",
-            "expense claim",
-            "need an employment verification",
-            "need a salary certificate",
-            "need an address proof",
-            "need an noc",
-            "hr letter",
-            "request letter",
-            "status of my leave",
-            "status of my approval",
-            "leave approval",
-            "my approval",
-            "pending approval",
-            "approval status",
-            "apr-",
-            "leave balance",
-            "my leave balance",
-            "remaining leave",
-            "how many leaves",
-        )
-    )
+    # Structured Pydantic intent classification (skipped on post-tool returns & active pending flows)
+    route = None
+    if not is_post_tool_return and not (pending_esc or pending_comp or pending_lookup or is_email_flow_active):
+        route = classify_intent(latest_text, last_ai_text=_last_ai, config=config)
+        if route is not None:
+            steps = _append_step(
+                steps,
+                "Intent Router",
+                f"{route.intent} (confidence={route.confidence:.2f})",
+                emp_id,
+            )
+
+    allow_kb_search = route is None or route.intent in {"policy_lookup", "incident_report"}
+    if route is not None and route.intent in {
+        "self_service",
+        "approval_action",
+        "lifecycle_action",
+        "email_send",
+    }:
+        allow_kb_search = False
 
     for result in (
         handle_mail_disabled_gate(
@@ -298,7 +273,7 @@ def agent_decision_node(state: AssistantState, config: RunnableConfig) -> dict[s
             token_log=token_log,
         ),
         None
-        if is_self_service_action
+        if not allow_kb_search
         else handle_kb_search(
             latest_text=latest_text,
             emp_id=emp_id,
@@ -309,6 +284,7 @@ def agent_decision_node(state: AssistantState, config: RunnableConfig) -> dict[s
             steps=steps,
             tool_events=tool_events,
             token_log=token_log,
+            route_intent=route.intent if route is not None else None,
         ),
     ):
         if result is not None:

@@ -42,7 +42,6 @@ def _is_actionable_issue(text: str) -> bool:
     txt = (text or "").strip()
     if not txt:
         return False
-    # If the user is asking about a policy/guideline without mentioning a failure, treat as pure policy Q&A
     if (_is_pure_policy_query(txt) or POLICY_CUE_RE.search(txt)) and not FAILURE_CUE_RE.search(txt):
         return False
     return bool(_is_unresolved_issue_query(txt))
@@ -59,17 +58,29 @@ def handle_kb_search(
     steps: list[dict[str, Any]],
     tool_events: list[dict[str, Any]],
     token_log: list[dict[str, Any]],
+    route_intent: str | None = None,
 ) -> dict[str, Any] | None:
     if (
         is_post_tool_return
         or is_email_flow_active
         or LIFECYCLE_ACTION_RE.search(latest_text or "")
-        or not (_is_unresolved_issue_query(latest_text) or _is_pure_policy_query(latest_text) or POLICY_CUE_RE.search(latest_text or ""))
         or _extract_ticket_id(latest_text)
     ):
         return None
 
-    is_issue = _is_actionable_issue(latest_text)
+    # Primary path: trust the structured Pydantic intent router (typo-proof & semantic)
+    if route_intent in {"policy_lookup", "incident_report"}:
+        is_issue = route_intent == "incident_report"
+    else:
+        # Fallback path: only used if intent_router failed / returned None
+        if not (
+            _is_unresolved_issue_query(latest_text)
+            or _is_pure_policy_query(latest_text)
+            or POLICY_CUE_RE.search(latest_text or "")
+        ):
+            return None
+        is_issue = _is_actionable_issue(latest_text)
+
     t_kb = time.perf_counter()
     articles = hybrid_kb_search(query=latest_text, top_k=3)
     kb_latency_ms = round((time.perf_counter() - t_kb) * 1000, 2)
