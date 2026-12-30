@@ -1,11 +1,11 @@
 """Atomic SQLite sync handler for inbound Jira Cloud webhooks."""
 
+import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from src.config.config import settings
-from src.database.connection import get_connection
 
 _STATUS_MAP: dict[str, str] = {
     "to do": "Open",
@@ -76,8 +76,9 @@ def apply_jira_webhook_atomic(
 ) -> dict[str, Any]:
     """Atomically applies an inbound Jira webhook update to SQLite.
 
-    Uses ``BEGIN IMMEDIATE`` so concurrent webhook deliveries or batch workers
-    cannot read-modify-write the same ticket simultaneously.
+    Uses a dedicated autocommit connection (isolation_level=None) with
+    ``BEGIN IMMEDIATE`` so concurrent webhook deliveries or batch workers
+    cannot race or collide with get_connection()'s transaction wrapper.
     """
     clean_key = (jira_issue_key or "").strip().upper()
     if not clean_key:
@@ -87,64 +88,75 @@ def apply_jira_webhook_atomic(
     mapped_status = normalize_jira_status(raw_status)
     mapped_priority = normalize_jira_priority(raw_priority)
 
-    with get_connection(db_path) as conn:
+    conn = sqlite3.connect(str(db_path), timeout=5.0, isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("PRAGMA busy_timeout=5000;")
         conn.execute("BEGIN IMMEDIATE")
-        try:
-            row = conn.execute(
-                """
-                SELECT ticket_id, status, priority, assigned_to
-                FROM tickets
-                WHERE UPPER(jira_issue_key) = ? OR UPPER(ticket_id) = ?
-                LIMIT 1
-                """,
-                (clean_key, clean_key),
-            ).fetchone()
 
-            if not row:
-                conn.rollback()
-                return {"updated": False, "ignored": True, "reason": "ticket_not_found", "jira_issue_key": clean_key}
+        row = conn.execute(
+            """
+            SELECT ticket_id, status, priority, assigned_to
+            FROM tickets
+            WHERE UPPER(jira_issue_key) = ? OR UPPER(ticket_id) = ?
+            LIMIT 1
+            """,
+            (clean_key, clean_key),
+        ).fetchone()
 
-            ticket_id = str(row["ticket_id"])
-            current_status = row["status"]
-            current_priority = row["priority"]
-            current_assignee = row["assigned_to"]
-
-            updates: dict[str, Any] = {}
-            if mapped_status and mapped_status != current_status:
-                updates["status"] = mapped_status
-            if mapped_priority and mapped_priority != current_priority:
-                updates["priority"] = mapped_priority
-
-            if assignee_unassigned:
-                if current_assignee is not None:
-                    updates["assigned_to"] = None
-            elif assignee_account_id or assignee_email:
-                resolved_emp = _resolve_employee_id_by_jira(conn, assignee_account_id, assignee_email)
-                if resolved_emp and resolved_emp != current_assignee:
-                    updates["assigned_to"] = resolved_emp
-
-            if not updates:
-                conn.rollback()
-                return {
-                    "updated": False,
-                    "ignored": True,
-                    "reason": "no_changes",
-                    "ticket_id": ticket_id,
-                    "jira_issue_key": clean_key,
-                }
-
-            updates["updated_at"] = now_iso
-            set_sql = ", ".join(f"{col} = ?" for col in updates.keys())
-            params = [*updates.values(), ticket_id]
-            conn.execute(f"UPDATE tickets SET {set_sql} WHERE ticket_id = ?", params)
-            conn.commit()
-
+        if not row:
+            conn.execute("ROLLBACK")
             return {
-                "updated": True,
+                "updated": False,
+                "ignored": True,
+                "reason": "ticket_not_found",
+                "jira_issue_key": clean_key,
+            }
+
+        ticket_id = str(row["ticket_id"])
+        current_status = row["status"]
+        current_priority = row["priority"]
+        current_assignee = row["assigned_to"]
+
+        updates: dict[str, Any] = {}
+        if mapped_status and mapped_status != current_status:
+            updates["status"] = mapped_status
+        if mapped_priority and mapped_priority != current_priority:
+            updates["priority"] = mapped_priority
+
+        if assignee_unassigned:
+            if current_assignee is not None:
+                updates["assigned_to"] = None
+        elif assignee_account_id or assignee_email:
+            resolved_emp = _resolve_employee_id_by_jira(conn, assignee_account_id, assignee_email)
+            if resolved_emp and resolved_emp != current_assignee:
+                updates["assigned_to"] = resolved_emp
+
+        if not updates:
+            conn.execute("ROLLBACK")
+            return {
+                "updated": False,
+                "ignored": True,
+                "reason": "no_changes",
                 "ticket_id": ticket_id,
                 "jira_issue_key": clean_key,
-                "changes": {k: v for k, v in updates.items() if k != "updated_at"},
             }
-        except Exception:
-            conn.rollback()
-            raise
+
+        updates["updated_at"] = now_iso
+        set_sql = ", ".join(f"{col} = ?" for col in updates.keys())
+        params = [*updates.values(), ticket_id]
+        conn.execute(f"UPDATE tickets SET {set_sql} WHERE ticket_id = ?", params)
+        conn.execute("COMMIT")
+
+        return {
+            "updated": True,
+            "ticket_id": ticket_id,
+            "jira_issue_key": clean_key,
+            "changes": {k: v for k, v in updates.items() if k != "updated_at"},
+        }
+    except Exception:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    finally:
+        conn.close()

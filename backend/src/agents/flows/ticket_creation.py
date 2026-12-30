@@ -153,7 +153,14 @@ def _create_ticket_and_format(
             "last_intent": "ticket_auto_created",
         }
         if include_token_log:
-            token_log.append({"node": "deterministic_workflow", "model": settings.openai_model, "prompt_tokens": _estimate_tokens(latest_text), "completion_tokens": _estimate_tokens(msg), "total_tokens": _estimate_tokens(latest_text) + _estimate_tokens(msg), "latency_ms": 0.0})
+            token_log.append({
+                "node": "deterministic_workflow",
+                "model": settings.openai_model,
+                "prompt_tokens": _estimate_tokens(latest_text),
+                "completion_tokens": _estimate_tokens(msg),
+                "total_tokens": _estimate_tokens(latest_text) + _estimate_tokens(msg),
+                "latency_ms": 0.0,
+            })
             out["token_usage_log"] = token_log[-30:]
         return out
 
@@ -166,7 +173,14 @@ def _create_ticket_and_format(
         "last_intent": "ticket_creation_failed",
     }
     if include_token_log:
-        token_log.append({"node": "deterministic_workflow", "model": settings.openai_model, "prompt_tokens": _estimate_tokens(latest_text), "completion_tokens": _estimate_tokens(err_txt), "total_tokens": _estimate_tokens(latest_text) + _estimate_tokens(err_txt), "latency_ms": 0.0})
+        token_log.append({
+            "node": "deterministic_workflow",
+            "model": settings.openai_model,
+            "prompt_tokens": _estimate_tokens(latest_text),
+            "completion_tokens": _estimate_tokens(err_txt),
+            "total_tokens": _estimate_tokens(latest_text) + _estimate_tokens(err_txt),
+            "latency_ms": 0.0,
+        })
         out["token_usage_log"] = token_log[-30:]
     return out
 
@@ -189,7 +203,14 @@ def handle_pending_escalation(
         if yn is False:
             steps = _append_step(steps, "Troubleshooting Resolved", "User indicated issue does not need ticket", emp_id)
             resolved_msg = "Glad to hear it! Let me know if anything else comes up."
-            token_log.append({"node": "deterministic_workflow", "model": settings.openai_model, "prompt_tokens": _estimate_tokens(latest_text), "completion_tokens": _estimate_tokens(resolved_msg), "total_tokens": _estimate_tokens(latest_text) + _estimate_tokens(resolved_msg), "latency_ms": 0.0})
+            token_log.append({
+                "node": "deterministic_workflow",
+                "model": settings.openai_model,
+                "prompt_tokens": _estimate_tokens(latest_text),
+                "completion_tokens": _estimate_tokens(resolved_msg),
+                "total_tokens": _estimate_tokens(latest_text) + _estimate_tokens(resolved_msg),
+                "latency_ms": 0.0,
+            })
             return {
                 "messages": [AIMessage(content=resolved_msg)],
                 "pending_escalation": None,
@@ -215,7 +236,14 @@ def handle_pending_escalation(
             else:
                 steps = _append_step(steps, "Requesting Description", f"Using authenticated Employee ID {emp_id}", emp_id)
                 prompt_msg = "Please share a **brief description** of what you're experiencing so I can route and log the ticket automatically."
-                token_log.append({"node": "deterministic_workflow", "model": settings.openai_model, "prompt_tokens": _estimate_tokens(latest_text), "completion_tokens": _estimate_tokens(prompt_msg), "total_tokens": _estimate_tokens(latest_text) + _estimate_tokens(prompt_msg), "latency_ms": 0.0})
+                token_log.append({
+                    "node": "deterministic_workflow",
+                    "model": settings.openai_model,
+                    "prompt_tokens": _estimate_tokens(latest_text),
+                    "completion_tokens": _estimate_tokens(prompt_msg),
+                    "total_tokens": _estimate_tokens(latest_text) + _estimate_tokens(prompt_msg),
+                    "latency_ms": 0.0,
+                })
                 return {
                     "messages": [AIMessage(content=prompt_msg)],
                     "pending_escalation": pending_esc,
@@ -225,7 +253,14 @@ def handle_pending_escalation(
                 }
         else:
             prompt_msg = "If the issue still persists and needs further troubleshooting or a ticket, please reply **YES** or **NO**."
-            token_log.append({"node": "deterministic_workflow", "model": settings.openai_model, "prompt_tokens": _estimate_tokens(latest_text), "completion_tokens": _estimate_tokens(prompt_msg), "total_tokens": _estimate_tokens(latest_text) + _estimate_tokens(prompt_msg), "latency_ms": 0.0})
+            token_log.append({
+                "node": "deterministic_workflow",
+                "model": settings.openai_model,
+                "prompt_tokens": _estimate_tokens(latest_text),
+                "completion_tokens": _estimate_tokens(prompt_msg),
+                "total_tokens": _estimate_tokens(latest_text) + _estimate_tokens(prompt_msg),
+                "latency_ms": 0.0,
+            })
             return {
                 "messages": [AIMessage(content=prompt_msg)],
                 "pending_escalation": pending_esc,
@@ -258,7 +293,14 @@ def handle_pending_escalation(
                     "(for example, what is not working, any error message, or the affected device/application) "
                     "so I can log a clear ticket?"
                 )
-                token_log.append({"node": "deterministic_workflow", "model": settings.openai_model, "prompt_tokens": _estimate_tokens(latest_text), "completion_tokens": _estimate_tokens(prompt_msg), "total_tokens": _estimate_tokens(latest_text) + _estimate_tokens(prompt_msg), "latency_ms": 0.0})
+                token_log.append({
+                    "node": "deterministic_workflow",
+                    "model": settings.openai_model,
+                    "prompt_tokens": _estimate_tokens(latest_text),
+                    "completion_tokens": _estimate_tokens(prompt_msg),
+                    "total_tokens": _estimate_tokens(latest_text) + _estimate_tokens(prompt_msg),
+                    "latency_ms": 0.0,
+                })
                 return {
                     "messages": [AIMessage(content=prompt_msg)],
                     "pending_escalation": pending_esc,
@@ -323,7 +365,13 @@ def handle_direct_ticket_request(
     effective_issue_text = latest_text
     has_concrete_details = not is_vague_ticket_request(latest_text) and has_concrete_symptom_signal(latest_text)
 
-    if not has_concrete_details and not state.get("last_created_ticket"):
+    # Only reuse a previous human message when continuing an active incident prompt,
+    # NEVER after a pure policy lookup (e.g., "VPN policy" -> "Help to create a ticket.").
+    if (
+        not has_concrete_details
+        and not state.get("last_created_ticket")
+        and state.get("last_intent") == "troubleshooting_yes_no_prompt"
+    ):
         for prev_msg in reversed(all_messages[:-1]):
             if getattr(prev_msg, "type", None) == "human" and isinstance(prev_msg.content, str):
                 candidate = prev_msg.content.strip()
