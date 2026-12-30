@@ -142,7 +142,6 @@ def apply_jira_webhook_atomic(
                 "jira_issue_key": clean_key,
             }
 
-        updates["updated_at"] = now_iso
         set_sql = ", ".join(f"{col} = ?" for col in updates.keys())
         params = [*updates.values(), ticket_id]
         conn.execute(f"UPDATE tickets SET {set_sql} WHERE ticket_id = ?", params)
@@ -152,7 +151,7 @@ def apply_jira_webhook_atomic(
             "updated": True,
             "ticket_id": ticket_id,
             "jira_issue_key": clean_key,
-            "changes": {k: v for k, v in updates.items() if k != "updated_at"},
+            "changes": updates,
         }
     except Exception:
         if conn.in_transaction:
