@@ -171,8 +171,10 @@ def test_chat_overwrites_spoofed_employee_id_for_self_service() -> None:
             }
         ],
     )
+    route_self_service = MagicMock(intent="self_service", confidence=0.95)
 
     with (
+        patch("src.agents.nodes.classify_intent", return_value=route_self_service),
         patch("src.agents.nodes.get_resilient_llm", return_value=fake_llm),
         patch("src.model.llm_factory.get_resilient_llm", return_value=fake_llm),
     ):
@@ -205,6 +207,7 @@ def test_followup_leave_details_bypasses_kb_search() -> None:
             }
         ],
     )
+    route_self_service = MagicMock(intent="self_service", confidence=0.95)
 
     state = _base_state(emp, "Casual Leave, 2027-01-26, 2027-01-27, Family Event.")
     state["messages"] = [
@@ -214,6 +217,7 @@ def test_followup_leave_details_bypasses_kb_search() -> None:
     ]
 
     with (
+        patch("src.agents.nodes.classify_intent", return_value=route_self_service),
         patch("src.agents.nodes.get_resilient_llm", return_value=fake_llm),
         patch("src.model.llm_factory.get_resilient_llm", return_value=fake_llm),
         patch("src.agents.nodes.handle_kb_search") as mock_kb,
