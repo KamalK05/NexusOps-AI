@@ -11,6 +11,7 @@ from src.agents.helpers import (
     _build_jira_description,
     _estimate_tokens,
     _extract_ticket_id,
+    _filter_relevant_kb_articles,
     _format_kb_response,
     _is_assigned_tickets_request,
     _is_completion_request,
@@ -39,9 +40,14 @@ def check_kb_before_ticket(
     tool_events: list[dict[str, Any]],
     token_log: list[dict[str, Any]],
 ) -> dict[str, Any] | None:
-    """Runs hybrid KB search before ticket creation; returns a YES/NO prompt response if guides are found."""
+    """Runs hybrid KB search before ticket creation; returns a YES/NO prompt only if relevant guides exist."""
     t_kb = time.perf_counter()
-    articles = hybrid_kb_search(query=issue_text, top_k=3)
+    raw_articles = hybrid_kb_search(query=issue_text, top_k=3)
+    articles = _filter_relevant_kb_articles(
+        query=issue_text,
+        articles=raw_articles,
+        min_hybrid_score=0.55,
+    )
     kb_latency_ms = round((time.perf_counter() - t_kb) * 1000, 2)
     if not articles:
         return None
@@ -49,12 +55,18 @@ def check_kb_before_ticket(
     tool_events.append({
         "tool_name": "knowledge_search",
         "tool_call_id": f"kb-{int(time.time() * 1000)}",
-        "payload": {"found": True, "retrieval_mode": "hybrid_cosine_bm25", "articles": articles},
+        "payload": {
+            "found": True,
+            "retrieval_mode": "hybrid_cosine_bm25",
+            "raw_count": len(raw_articles),
+            "filtered_count": len(articles),
+            "articles": articles,
+        },
     })
     steps = _append_step(
         steps,
         "knowledge_search",
-        f"Retrieved {len(articles)} local KB guides before ticket creation",
+        f"Retrieved {len(articles)} relevant local KB guides (from {len(raw_articles)} candidates) before ticket creation",
         active_emp,
     )
     response_text = _format_kb_response(articles, offer_ticket=True)

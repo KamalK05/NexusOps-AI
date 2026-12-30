@@ -10,6 +10,7 @@ from src.agents.helpers import (
     _append_step,
     _estimate_tokens,
     _extract_ticket_id,
+    _filter_relevant_kb_articles,
     _format_kb_response,
     _is_pure_policy_query,
     _is_unresolved_issue_query,
@@ -82,12 +83,23 @@ def handle_kb_search(
         is_issue = _is_actionable_issue(latest_text)
 
     t_kb = time.perf_counter()
-    articles = hybrid_kb_search(query=latest_text, top_k=3)
+    raw_articles = hybrid_kb_search(query=latest_text, top_k=3)
+    articles = _filter_relevant_kb_articles(
+        query=latest_text,
+        articles=raw_articles,
+        min_hybrid_score=0.55,
+    )
     kb_latency_ms = round((time.perf_counter() - t_kb) * 1000, 2)
     tool_events.append({
         "tool_name": "knowledge_search",
         "tool_call_id": f"kb-{int(time.time() * 1000)}",
-        "payload": {"found": len(articles) > 0, "retrieval_mode": "hybrid_cosine_bm25", "articles": articles},
+        "payload": {
+            "found": len(articles) > 0,
+            "retrieval_mode": "hybrid_cosine_bm25",
+            "raw_count": len(raw_articles),
+            "filtered_count": len(articles),
+            "articles": articles,
+        },
     })
     logger.info(
         "knowledge_search completed",
@@ -99,9 +111,27 @@ def handle_kb_search(
             "latency_ms": kb_latency_ms,
         },
     )
-    steps = _append_step(steps, "knowledge_search", f"Retrieved {len(articles)} local KB guides", emp_id)
+    steps = _append_step(
+        steps,
+        "knowledge_search",
+        f"Retrieved {len(articles)} relevant local KB guides (from {len(raw_articles)} candidates)",
+        emp_id,
+    )
 
-    response_text = _format_kb_response(articles, offer_ticket=is_issue)
+    if not articles:
+        if is_issue:
+            response_text = (
+                "I couldn't find a specific troubleshooting guide for this issue in our local knowledge base. "
+                "Would you like me to create a support ticket for it? Please reply **YES** or **NO**."
+            )
+        else:
+            response_text = (
+                "I couldn't find a matching policy or guide for that in our local knowledge base. "
+                "Try rephrasing your question, or let me know if you'd like to raise a support ticket."
+            )
+    else:
+        response_text = _format_kb_response(articles, offer_ticket=is_issue)
+
     token_log.append({
         "node": "deterministic_workflow",
         "model": settings.openai_model,

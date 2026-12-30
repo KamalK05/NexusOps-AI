@@ -30,6 +30,7 @@ jobs:
           OPENAI_API_KEY: test-dummy-key
           JIRA_ENABLED: "false"
           MAIL_ENABLED: "false"
+          LANGCHAIN_TRACING_V2: "false"
         run: pytest -v
 
       - name: Run offline Hybrid RAG eval
@@ -38,6 +39,7 @@ jobs:
           OPENAI_API_KEY: test-dummy-key
           JIRA_ENABLED: "false"
           MAIL_ENABLED: "false"
+          LANGCHAIN_TRACING_V2: "false"
         run: python evals/run_evals.py
 
   frontend:

@@ -86,13 +86,27 @@ async def jira_webhook(
         assignee_unassigned=assignee_unassigned,
     )
 
-    logger.info(
-        "Processed Jira webhook event",
-        extra={
-            "node": "jira_webhook",
-            "jira_issue_key": issue_key,
-            "ticket_id": result.get("ticket_id"),
-            "tool_status": "updated" if result.get("updated") else "ignored",
-        },
-    )
+    if result.get("updated"):
+        changes = result.get("changes") or {}
+        summary = ", ".join(f"{k}={v}" for k, v in changes.items()) or "fields updated"
+        logger.info(
+            f"Jira webhook synced {result.get('ticket_id')} to SQLite ({summary})",
+            extra={
+                "node": "jira_webhook",
+                "jira_issue_key": issue_key,
+                "ticket_id": result.get("ticket_id"),
+                "tool_status": "updated",
+            },
+        )
+    elif result.get("reason") != "no_changes":
+        logger.info(
+            f"Jira webhook ignored for {issue_key}: {result.get('reason')}",
+            extra={
+                "node": "jira_webhook",
+                "jira_issue_key": issue_key,
+                "ticket_id": result.get("ticket_id"),
+                "tool_status": "ignored",
+            },
+        )
+
     return {"ok": True, **result}
