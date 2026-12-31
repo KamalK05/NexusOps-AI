@@ -18,6 +18,7 @@ import AnalyticsCards from './components/AnalyticsCards'
 import ApprovalsTab from './components/ApprovalsTab'
 import ChatTab, { type ChatMsg } from './components/ChatTab'
 import KbDocDrawer, { type ActiveKbDoc } from './components/KbDocDrawer'
+import LeavesTab from './components/LeavesTab'
 import LoginView from './components/LoginView'
 import LogsTab from './components/LogsTab'
 import PolisherTab from './components/PolisherTab'
@@ -28,7 +29,14 @@ import type { SessionTurnMetric } from './components/ObservabilityDashboard'
 function getInitialTab(): Tab {
   if (typeof window === 'undefined') return 'chat'
   const t = new URLSearchParams(window.location.search).get('tab')
-  if (t === 'tickets' || t === 'approvals' || t === 'polisher' || t === 'logs' || t === 'chat') {
+  if (
+    t === 'tickets' ||
+    t === 'approvals' ||
+    t === 'leaves' ||
+    t === 'polisher' ||
+    t === 'logs' ||
+    t === 'chat'
+  ) {
     return t
   }
   return 'chat'
@@ -183,6 +191,7 @@ export default function App() {
         health={health}
         apiOnline={apiOnline}
         onLogout={handleLogout}
+        onRefreshApprovals={loadApprovals}
       />
 
       <main className="flex-1 flex flex-col min-w-0 h-screen overflow-hidden">
@@ -202,6 +211,8 @@ export default function App() {
         )}
 
         {tab === 'tickets' && <TicketsTab tickets={tickets} />}
+
+        {tab === 'leaves' && <LeavesTab />}
 
         {tab === 'approvals' && isManagerOrAdmin && (
           <ApprovalsTab

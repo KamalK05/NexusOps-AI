@@ -484,3 +484,90 @@ export async function promoteFeedbackToEval(
   }
   return res.json()
 }
+
+export interface NotificationItem {
+  notification_id: number
+  recipient_id: string
+  event_type: string
+  title: string
+  message: string
+  entity_type?: string | null
+  entity_id?: string | null
+  is_read: number
+  created_at: string
+}
+
+export async function fetchNotifications(
+  unreadOnly = false,
+  limit = 30,
+): Promise<{ items: NotificationItem[]; unread_count: number }> {
+  const params = new URLSearchParams({
+    unread_only: String(unreadOnly),
+    limit: String(limit),
+  })
+  const res = await fetch(`${API_BASE}/api/v1/notifications?${params}`, {
+    headers: authHeaders(),
+  })
+  if (!res.ok) {
+    throw new Error(`Failed to fetch notifications (${res.status})`)
+  }
+  return res.json()
+}
+
+export async function markNotificationRead(notificationId: number): Promise<void> {
+  const res = await fetch(`${API_BASE}/api/v1/notifications/${notificationId}/read`, {
+    method: 'POST',
+    headers: authHeaders(),
+  })
+  if (!res.ok) {
+    throw new Error(`Failed to mark notification read (${res.status})`)
+  }
+}
+
+export async function markAllNotificationsRead(): Promise<void> {
+  const res = await fetch(`${API_BASE}/api/v1/notifications/read-all`, {
+    method: 'POST',
+    headers: authHeaders(),
+  })
+  if (!res.ok) {
+    throw new Error(`Failed to mark all notifications read (${res.status})`)
+  }
+}
+
+export interface LeaveBalanceItem {
+  leave_type: string
+  year: number
+  allocated_days: number
+  used_days: number
+  remaining_days: number
+  pending_days?: number
+  effective_available_days?: number
+}
+
+export interface LeaveRequestItem {
+  approval_id: string
+  requester_id: string
+  approver_id: string
+  approver_name?: string
+  title: string
+  justification: string
+  status: 'PENDING' | 'APPROVED' | 'REJECTED' | string
+  decision_comment?: string | null
+  created_at: string
+  decided_at?: string | null
+}
+
+export async function fetchLeaveBalances(year?: number): Promise<LeaveBalanceItem[]> {
+  const qs = year ? `?year=${encodeURIComponent(String(year))}` : ''
+  const res = await apiFetch(`/api/v1/leaves/balances${qs}`)
+  if (!res.ok) throw new Error('Failed to load leave balances')
+  const data = await res.json()
+  return Array.isArray(data) ? data : data.balances || []
+}
+
+export async function fetchLeaveRequests(): Promise<LeaveRequestItem[]> {
+  const res = await apiFetch('/api/v1/leaves/requests')
+  if (!res.ok) throw new Error('Failed to load leave requests')
+  const data = await res.json()
+  return Array.isArray(data) ? data : data.items || []
+}

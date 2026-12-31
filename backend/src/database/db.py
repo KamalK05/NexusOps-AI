@@ -40,6 +40,14 @@ from src.database.leaves import (
     get_pending_leave_days,
     normalize_leave_type,
 )
+from src.database.notifications import (
+    count_unread_notifications,
+    create_notification,
+    list_notifications,
+    mark_all_notifications_read,
+    mark_notification_read,
+    notify_users,
+)
 from src.database.schema import SEED_EMPLOYEES, init_db
 from src.database.tickets import (
     assign_ticket_to_employee,
@@ -91,4 +99,10 @@ __all__ = [
     "save_message_feedback",
     "list_feedback",
     "mark_feedback_promoted",
+    "create_notification",
+    "notify_users",
+    "list_notifications",
+    "count_unread_notifications",
+    "mark_notification_read",
+    "mark_all_notifications_read",
 ]

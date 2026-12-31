@@ -1,4 +1,4 @@
-"""Support ticket CRUD, JIRA sync, and SLA tracking."""
+"""Support ticket CRUD, JIRA sync, SLA tracking, and in-app notifications."""
 
 import sqlite3
 from datetime import datetime, timedelta, timezone
@@ -12,6 +12,7 @@ from src.database.connection import (
     get_connection,
     get_jira_ticket_url,
 )
+from src.database.notifications import notify_users
 
 
 def lookup_tickets(
@@ -224,6 +225,25 @@ def assign_ticket_to_employee(
             (clean_assignee, reason.strip(), clean_tid, clean_tid),
         )
     updated = lookup_tickets(ticket_id=clean_tid, db_path=db_path)
+    if updated:
+        t = updated[0]
+        try:
+            recipients = [clean_assignee, "ADMIN001"]
+            if t.get("support_team") == "IT":
+                recipients.append("ITMGR01")
+            elif t.get("support_team") == "HR":
+                recipients.append("HRMGR01")
+            notify_users(
+                recipient_ids=recipients,
+                event_type="ticket_assigned",
+                title=f"Ticket Assigned: {t['ticket_id']}",
+                message=f"{t['ticket_id']} was assigned to {t.get('assignee_name') or clean_assignee}.",
+                entity_type="ticket",
+                entity_id=t["ticket_id"],
+                db_path=db_path,
+            )
+        except Exception:
+            pass
     return updated[0] if updated else {}
 
 
@@ -255,6 +275,20 @@ def mark_ticket_done(
             (reason.strip(), clean_tid, clean_tid),
         )
     updated = lookup_tickets(ticket_id=clean_tid, db_path=db_path)
+    if updated:
+        t = updated[0]
+        try:
+            notify_users(
+                recipient_ids=[t.get("employee_id"), t.get("assigned_to")],
+                event_type="ticket_moved",
+                title=f"Ticket Done: {t['ticket_id']}",
+                message=f"{t['ticket_id']} has been marked as Done.",
+                entity_type="ticket",
+                entity_id=t["ticket_id"],
+                db_path=db_path,
+            )
+        except Exception:
+            pass
     return updated[0] if updated else {}
 
 

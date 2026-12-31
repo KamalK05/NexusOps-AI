@@ -1,4 +1,4 @@
-"""Service layer for HiTL approval chains with mail-mcp notifications."""
+"""Service layer for HiTL approval chains with mail-mcp and in-app notifications."""
 
 import json
 from pathlib import Path
@@ -13,6 +13,7 @@ from src.database.db import (
     deduct_leave_atomic,
     get_employee,
 )
+from src.database.notifications import notify_users
 
 
 def submit_approval(
@@ -24,7 +25,7 @@ def submit_approval(
     payload: dict[str, Any] | None = None,
     db_path: Path = settings.db_path,
 ) -> dict[str, Any]:
-    """Creates a PENDING approval and emails the designated approver."""
+    """Creates a PENDING approval, emails the designated approver, and sends in-app notifications."""
     record = create_approval_request(
         requester_id=requester_id,
         approver_id=approver_id,
@@ -51,6 +52,20 @@ def submit_approval(
                 f"— NexusOps Approval Chain"
             ),
         )
+
+    try:
+        notify_users(
+            recipient_ids=[approver_id, "ADMIN001"],
+            event_type="leave_applied" if request_type == "LEAVE_REQUEST" else "approval_requested",
+            title=f"Approval Needed: {record['approval_id']}",
+            message=f"{(requester or {}).get('full_name', requester_id)} submitted {title}.",
+            entity_type="approval",
+            entity_id=record["approval_id"],
+            db_path=db_path,
+        )
+    except Exception:
+        pass
+
     return record
 
 
@@ -61,7 +76,7 @@ def resolve_approval(
     comment: str = "",
     db_path: Path = settings.db_path,
 ) -> dict[str, Any]:
-    """Records the decision, auto-deducts leave balances atomically, and emails the requester."""
+    """Records the decision, auto-deducts leave balances atomically, and notifies the requester."""
     updated = decide_approval_request(
         approval_id=approval_id,
         approver_id=approver_id,
@@ -141,6 +156,19 @@ def resolve_approval(
                 f"— NexusOps Approval Chain"
             ),
         )
+
+    try:
+        notify_users(
+            recipient_ids=[updated["requester_id"]],
+            event_type="leave_decided" if updated["request_type"] == "LEAVE_REQUEST" else "approval_decided",
+            title=f"Request {updated['status']}: {updated['approval_id']}",
+            message=f"Your request '{updated['title']}' was {updated['status'].lower()} by {updated.get('approver_name', approver_id)}.",
+            entity_type="approval",
+            entity_id=updated["approval_id"],
+            db_path=db_path,
+        )
+    except Exception:
+        pass
 
     return {
         "approval": updated,

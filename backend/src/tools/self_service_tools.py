@@ -1,9 +1,10 @@
 """LangChain tools for employee self-service leave, expense, and HR letter requests."""
 
+from datetime import date
+
 from langchain_core.tools import tool
 from pydantic import BaseModel, Field
 
-from datetime import date
 from src.database.db import (
     count_business_days,
     create_ticket_record,
@@ -21,7 +22,10 @@ class LeaveRequestInput(BaseModel):
     employee_id: str = Field(..., description="Authenticated requester employee ID")
     leave_type: str = Field(..., description="e.g., Casual Leave, Sick Leave, Earned Leave, WFH")
     start_date: str = Field(..., description="YYYY-MM-DD")
-    end_date: str = Field(..., description="YYYY-MM-DD")
+    end_date: str | None = Field(
+        default=None,
+        description="YYYY-MM-DD (defaults to start_date for single-day leave)",
+    )
     reason: str = Field(..., description="Brief reason for leave")
 
 
@@ -50,17 +54,20 @@ def submit_leave_request_tool(
     employee_id: str,
     leave_type: str,
     start_date: str,
-    end_date: str,
-    reason: str,
+    end_date: str | None = None,
+    reason: str = "",
 ) -> dict:
     """Submits a leave request for approval by the employee's primary manager."""
+    clean_start = start_date.strip()
+    effective_end_date = (end_date or clean_start).strip()
+
     overlap = find_overlapping_leave_request(
         employee_id=employee_id,
-        start_date=start_date,
-        end_date=end_date,
+        start_date=clean_start,
+        end_date=effective_end_date,
     )
     if overlap:
-        working_days = count_business_days(start_date, end_date)
+        working_days = count_business_days(clean_start, effective_end_date)
         return {
             "submitted": False,
             "conflict": True,
@@ -69,14 +76,14 @@ def submit_leave_request_tool(
             "message": (
                 f"Cannot submit: you already have a {overlap['status']} leave request "
                 f"({overlap['approval_id']}: {overlap['start_date']} to {overlap['end_date']}) "
-                f"overlapping {start_date} to {end_date}. "
+                f"overlapping {clean_start} to {effective_end_date}. "
                 f"You cannot apply for overlapping dates while a request is PENDING or APPROVED. "
                 f"Please choose non-overlapping dates (or ask your manager to reject/cancel {overlap['approval_id']} first)."
             ),
         }
 
-    working_days = count_business_days(start_date, end_date)
-    leave_year = date.fromisoformat(start_date.strip()).year
+    working_days = count_business_days(clean_start, effective_end_date)
+    leave_year = date.fromisoformat(clean_start).year
     code = normalize_leave_type(leave_type)
     balances = get_leave_balances(employee_id=employee_id, year=leave_year)
     current_bal = float(
@@ -111,15 +118,15 @@ def submit_leave_request_tool(
         requester_id=employee_id,
         approver_id=manager_id,
         request_type="LEAVE_REQUEST",
-        title=f"{leave_type}: {start_date} to {end_date} ({working_days:g} working day(s))",
+        title=f"{leave_type}: {clean_start} to {effective_end_date} ({working_days:g} working day(s))",
         justification=reason,
         payload={
             "support_team": "HR",
             "category": "Leave Request",
             "priority": "Medium",
             "leave_type": leave_type,
-            "start_date": start_date,
-            "end_date": end_date,
+            "start_date": clean_start,
+            "end_date": effective_end_date,
             "working_days": working_days,
         },
     )

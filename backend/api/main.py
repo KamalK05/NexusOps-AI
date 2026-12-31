@@ -10,6 +10,8 @@ from typing import Any
 from urllib.parse import urlparse
 
 from api.chat_router import router as chat_router
+from api.leaves_router import router as leaves_router
+from api.notifications_router import router as notifications_router
 from api.webhooks import router as webhooks_router
 from fastapi import Body, Depends, FastAPI, File, Form, HTTPException, Query, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -103,6 +105,8 @@ app = FastAPI(
 
 app.include_router(webhooks_router)
 app.include_router(chat_router)
+app.include_router(notifications_router)
+app.include_router(leaves_router)
 
 app.add_middleware(
     CORSMiddleware,

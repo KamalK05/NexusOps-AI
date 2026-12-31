@@ -193,6 +193,19 @@ def init_db(db_path: Path = settings.db_path) -> None:
                 created_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS notifications (
+                notification_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                recipient_id TEXT NOT NULL,
+                event_type TEXT NOT NULL,
+                title TEXT NOT NULL,
+                message TEXT NOT NULL,
+                entity_type TEXT,
+                entity_id TEXT,
+                is_read INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (recipient_id) REFERENCES employees(employee_id)
+            );
+
             CREATE INDEX IF NOT EXISTS idx_reporting_manager ON employee_reporting(manager_id, is_active);
             CREATE INDEX IF NOT EXISTS idx_reporting_employee ON employee_reporting(employee_id, is_active);
             CREATE INDEX IF NOT EXISTS idx_tickets_employee_id ON tickets(employee_id);
@@ -204,6 +217,7 @@ def init_db(db_path: Path = settings.db_path) -> None:
             CREATE INDEX IF NOT EXISTS idx_leave_tx_emp_year ON leave_transactions(employee_id, year);
             CREATE INDEX IF NOT EXISTS idx_feedback_rating ON message_feedback (rating, promoted_to_eval, created_at);
             CREATE UNIQUE INDEX IF NOT EXISTS idx_feedback_unique_turn ON message_feedback (thread_id, message_index, employee_id);
+            CREATE INDEX IF NOT EXISTS idx_notifications_recipient ON notifications(recipient_id, is_read, created_at DESC);
             """
         )
         _ensure_schema_columns(conn)

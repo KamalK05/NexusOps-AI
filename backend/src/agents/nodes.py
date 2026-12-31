@@ -364,11 +364,18 @@ def agent_decision_node(state: AssistantState, config: RunnableConfig) -> dict[s
             f" | Email: {emp_profile.get('email') or 'Unknown'}"
         )
 
+    leave_rule = (
+        "[Leave Rule] For single-day leave requests (e.g., 'on YYYY-MM-DD'), "
+        "set end_date equal to start_date and submit directly without asking for an end date "
+        "or adding email signature notes."
+    )
+
     active_tools = _select_tools_for_intent(route.intent if route is not None else None)
     llm = get_resilient_llm(temperature=0.1).bind_tools(active_tools)
     msgs_with_ctx: list[Any] = [
         SystemMessage(content=SYSTEM_PROMPT),
         SystemMessage(content=session_info),
+        SystemMessage(content=leave_rule),
     ]
     if grounded_ticket_ctx:
         msgs_with_ctx.append(SystemMessage(content=grounded_ticket_ctx))
@@ -473,7 +480,7 @@ def agent_decision_node(state: AssistantState, config: RunnableConfig) -> dict[s
                 if tc.get("name") == "decide_approval" and isinstance(tc.get("args"), dict):
                     tc["args"]["approver_id"] = emp_id
 
-        # Anti-spoofing guard for self-service leave, expense, HR letter, and balance requests
+        # Anti-spoofing & single-day end_date normalization for self-service leave requests
         for tc in ai_resp.tool_calls:
             if tc.get("name") in {
                 "submit_leave_request",
@@ -482,6 +489,10 @@ def agent_decision_node(state: AssistantState, config: RunnableConfig) -> dict[s
                 "check_leave_balance",
             } and isinstance(tc.get("args"), dict):
                 tc["args"]["employee_id"] = emp_id
+                if tc.get("name") == "submit_leave_request":
+                    start_val = tc["args"].get("start_date")
+                    if start_val and not tc["args"].get("end_date"):
+                        tc["args"]["end_date"] = start_val
 
     if isinstance(ai_resp.content, str) and combined_mapping:
         ai_resp.content = pii_redactor.restore(ai_resp.content, combined_mapping)

@@ -1,6 +1,7 @@
 import {
   Activity,
   Bot,
+  CalendarDays,
   FileText,
   LogOut,
   ScrollText,
@@ -9,8 +10,9 @@ import {
 } from 'lucide-react'
 import type { AuthUser, HealthResponse } from '../lib/api'
 import EmployeeAvatar from './EmployeeAvatar'
+import NotificationBell from './NotificationBell'
 
-export type Tab = 'chat' | 'tickets' | 'approvals' | 'polisher' | 'logs'
+export type Tab = 'chat' | 'tickets' | 'approvals' | 'leaves' | 'polisher' | 'logs'
 
 interface SidebarProps {
   user: AuthUser
@@ -21,6 +23,7 @@ interface SidebarProps {
   health: HealthResponse | null
   apiOnline: boolean | null
   onLogout: () => void
+  onRefreshApprovals?: () => void
 }
 
 export default function Sidebar({
@@ -32,17 +35,36 @@ export default function Sidebar({
   health,
   apiOnline,
   onLogout,
+  onRefreshApprovals,
 }: SidebarProps) {
   return (
     <aside className="w-64 bg-slate-900 text-slate-100 flex flex-col p-4 shrink-0">
-      <div className="flex items-center gap-2.5 px-2 py-2 mb-3">
-        <div className="h-8 w-8 rounded-lg bg-indigo-500 flex items-center justify-center font-bold">
-          N
+      <div className="flex items-center justify-between gap-2 px-2 py-2 mb-3">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="h-8 w-8 rounded-lg bg-indigo-500 flex items-center justify-center font-bold shrink-0">
+            N
+          </div>
+          <div className="min-w-0">
+            <h1 className="font-semibold text-sm leading-tight truncate">NexusOps</h1>
+            <p className="text-xs text-slate-400 truncate">AI IT &amp; HR Ops</p>
+          </div>
         </div>
-        <div>
-          <h1 className="font-semibold text-sm leading-tight">NexusOps</h1>
-          <p className="text-xs text-slate-400">AI IT &amp; HR Ops</p>
-        </div>
+        <NotificationBell
+          onNavigate={(target) => {
+            if (target === 'approvals' && !isManagerOrAdmin) {
+              setTab('leaves')
+              return
+            }
+            if (target === 'chat' && isAdmin) {
+              setTab('tickets')
+              return
+            }
+            setTab(target)
+            if (target === 'approvals' && isManagerOrAdmin) {
+              onRefreshApprovals?.()
+            }
+          }}
+        />
       </div>
 
       {/* Authenticated Employee Profile Card */}
@@ -98,6 +120,14 @@ export default function Sidebar({
           }`}
         >
           <TicketIcon className="h-4 w-4" /> Tickets Dashboard
+        </button>
+        <button
+          onClick={() => setTab('leaves')}
+          className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm transition ${
+            tab === 'leaves' ? 'bg-indigo-600 text-white' : 'text-slate-300 hover:bg-slate-800'
+          }`}
+        >
+          <CalendarDays className="h-4 w-4" /> My Leaves
         </button>
         {isManagerOrAdmin && (
           <button

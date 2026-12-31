@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from src.config.config import settings
+from src.database.notifications import notify_users
 
 _STATUS_MAP: dict[str, str] = {
     "to do": "Open",
@@ -96,7 +97,7 @@ def apply_jira_webhook_atomic(
 
         row = conn.execute(
             """
-            SELECT ticket_id, status, priority, assigned_to
+            SELECT ticket_id, employee_id, support_team, status, priority, assigned_to
             FROM tickets
             WHERE UPPER(jira_issue_key) = ? OR UPPER(ticket_id) = ?
             LIMIT 1
@@ -146,6 +147,35 @@ def apply_jira_webhook_atomic(
         params = [*updates.values(), ticket_id]
         conn.execute(f"UPDATE tickets SET {set_sql} WHERE ticket_id = ?", params)
         conn.execute("COMMIT")
+
+        try:
+            if "assigned_to" in updates and updates["assigned_to"]:
+                recipients = [updates["assigned_to"], "ADMIN001"]
+                if row["support_team"] == "IT":
+                    recipients.append("ITMGR01")
+                elif row["support_team"] == "HR":
+                    recipients.append("HRMGR01")
+                notify_users(
+                    recipient_ids=recipients,
+                    event_type="ticket_assigned",
+                    title=f"Ticket Assigned: {ticket_id}",
+                    message=f"{ticket_id} was assigned to {updates['assigned_to']} via Jira.",
+                    entity_type="ticket",
+                    entity_id=ticket_id,
+                    db_path=db_path,
+                )
+            if "status" in updates:
+                notify_users(
+                    recipient_ids=[row["employee_id"], updates.get("assigned_to", current_assignee)],
+                    event_type="ticket_moved",
+                    title=f"Ticket Updated: {ticket_id}",
+                    message=f"{ticket_id} moved to {updates['status']} via Jira.",
+                    entity_type="ticket",
+                    entity_id=ticket_id,
+                    db_path=db_path,
+                )
+        except Exception:
+            pass
 
         return {
             "updated": True,
