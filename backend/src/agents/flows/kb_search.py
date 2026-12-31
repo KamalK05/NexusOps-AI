@@ -1,10 +1,11 @@
 """Standalone hybrid KB search handler for issue and policy queries."""
 
+from pathlib import Path
 import re
 import time
 from typing import Any
 
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
 from src.agents.helpers import (
     _append_step,
@@ -17,6 +18,8 @@ from src.agents.helpers import (
 )
 from src.config.config import settings
 from src.knowledge.kb_ingestion import hybrid_kb_search
+from src.knowledge.kb_viewer import read_kb_document
+from src.model.llm_factory import get_resilient_llm
 
 LIFECYCLE_ACTION_RE = re.compile(
     r"\b(start|trigger|initiate|begin|run|kick\s*off)\b.*\b(onboarding|offboarding)\b"
@@ -37,6 +40,15 @@ FAILURE_CUE_RE = re.compile(
     re.IGNORECASE,
 )
 
+KB_SYNTHESIS_SYSTEM_PROMPT = (
+    "You are NexusOps, a corporate IT & HR assistant. "
+    "Answer the user's question concisely using ONLY the provided knowledge base excerpts. "
+    "Use 3 to 5 clear bullet points covering the most relevant rules, numbers, steps, or entitlements. "
+    "Do NOT invent any facts not present in the excerpts. "
+    "If the excerpts mention multiple leave types, steps, or limits, list them cleanly. "
+    "Do NOT include raw source file links; they are rendered automatically in the UI."
+)
+
 
 def _is_actionable_issue(text: str) -> bool:
     """Return True only when the query describes an actual problem, not a pure policy lookup."""
@@ -46,6 +58,128 @@ def _is_actionable_issue(text: str) -> bool:
     if (_is_pure_policy_query(txt) or POLICY_CUE_RE.search(txt)) and not FAILURE_CUE_RE.search(txt):
         return False
     return bool(_is_unresolved_issue_query(txt))
+
+
+def _clean_source_label(art: dict[str, Any]) -> tuple[str, str]:
+    """Return (display_label, relative_kb_path) without leaking local absolute paths."""
+    raw = (art.get("local_path") or art.get("filename") or "").strip()
+    path_no_anchor, _, anchor = raw.partition("#")
+    rel_file = Path(path_no_anchor).name if path_no_anchor else "policy.md"
+    kb_href = f"{rel_file}#{anchor}" if anchor else rel_file
+    title = (art.get("title") or "").strip()
+    display = title if (title and "/" not in title and "\\" not in title) else rel_file
+    return display, kb_href
+
+
+def _build_sources_block(offer_ticket: bool) -> str:
+    """Keep the answer clean; ChatTab already renders clickable `#anchor` source pills."""
+    if offer_ticket:
+        return (
+            "If these steps don't resolve your issue, would you like me to create a support ticket? "
+            "Please reply **YES** or **NO**."
+        )
+    return ""
+
+
+def _synthesize_kb_answer(
+    *,
+    query: str,
+    articles: list[dict[str, Any]],
+    offer_ticket: bool,
+    logger: Any,
+    emp_id: str | None,
+    thread_id: str,
+) -> tuple[str, dict[str, Any]]:
+    """Synthesize a grounded summary from retrieved KB docs, falling back to links on error."""
+    context_parts: list[str] = []
+    seen_files: set[str] = set()
+
+    for idx, art in enumerate(articles, start=1):
+        display, kb_href = _clean_source_label(art)
+        rel_file = kb_href.partition("#")[0]
+        content = (
+            art.get("content")
+            or art.get("snippet")
+            or art.get("page_content")
+            or art.get("text")
+            or ""
+        ).strip()
+
+        # If the retriever only returned a short snippet/title, load the actual KB file text
+        if len(content) < 400 and rel_file not in seen_files:
+            seen_files.add(rel_file)
+            doc = read_kb_document(rel_file)
+            if doc.get("found") and doc.get("content"):
+                content = str(doc["content"]).strip()[:3500]
+
+        if content:
+            context_parts.append(f"### Document {idx}: {display}\n{content}")
+
+    if not context_parts:
+        fallback = _format_kb_response(articles, offer_ticket=offer_ticket)
+        return fallback, {
+            "node": "kb_synthesis_fallback",
+            "model": settings.openai_model,
+            "prompt_tokens": _estimate_tokens(query),
+            "completion_tokens": _estimate_tokens(fallback),
+            "total_tokens": _estimate_tokens(query) + _estimate_tokens(fallback),
+            "latency_ms": 0.0,
+        }
+
+    context_text = "\n\n".join(context_parts)
+    user_prompt = f"User question: {query}\n\nKnowledge base excerpts:\n{context_text}"
+
+    t0 = time.perf_counter()
+    try:
+        llm = get_resilient_llm()
+        ai_msg = llm.invoke(
+            [
+                SystemMessage(content=KB_SYNTHESIS_SYSTEM_PROMPT),
+                HumanMessage(content=user_prompt),
+            ]
+        )
+        latency_ms = round((time.perf_counter() - t0) * 1000, 2)
+        summary = (getattr(ai_msg, "content", None) or "").strip()
+        if not summary:
+            raise ValueError("Empty synthesis response from LLM")
+
+        trailing = _build_sources_block(offer_ticket=offer_ticket)
+        final_text = f"{summary}\n\n{trailing}" if trailing else summary
+
+        usage = getattr(ai_msg, "usage_metadata", None) or {}
+        p_tok = int(usage.get("input_tokens") or _estimate_tokens(user_prompt))
+        c_tok = int(usage.get("output_tokens") or _estimate_tokens(summary))
+        t_tok = int(usage.get("total_tokens") or (p_tok + c_tok))
+
+        return final_text, {
+            "node": "kb_synthesis",
+            "model": settings.openai_model,
+            "prompt_tokens": p_tok,
+            "completion_tokens": c_tok,
+            "total_tokens": t_tok,
+            "latency_ms": latency_ms,
+        }
+    except Exception as exc:
+        latency_ms = round((time.perf_counter() - t0) * 1000, 2)
+        logger.warning(
+            "KB synthesis failed; falling back to formatted links",
+            extra={
+                "employee_id": emp_id,
+                "thread_id": thread_id,
+                "node": "kb_synthesis",
+                "error": str(exc),
+                "latency_ms": latency_ms,
+            },
+        )
+        fallback = _format_kb_response(articles, offer_ticket=offer_ticket)
+        return fallback, {
+            "node": "kb_synthesis_fallback",
+            "model": settings.openai_model,
+            "prompt_tokens": _estimate_tokens(query),
+            "completion_tokens": _estimate_tokens(fallback),
+            "total_tokens": _estimate_tokens(query) + _estimate_tokens(fallback),
+            "latency_ms": latency_ms,
+        }
 
 
 def handle_kb_search(
@@ -129,17 +263,24 @@ def handle_kb_search(
                 "I couldn't find a matching policy or guide for that in our local knowledge base. "
                 "Try rephrasing your question, or let me know if you'd like to raise a support ticket."
             )
+        token_log.append({
+            "node": "deterministic_workflow",
+            "model": settings.openai_model,
+            "prompt_tokens": _estimate_tokens(latest_text),
+            "completion_tokens": _estimate_tokens(response_text),
+            "total_tokens": _estimate_tokens(latest_text) + _estimate_tokens(response_text),
+            "latency_ms": 0.0,
+        })
     else:
-        response_text = _format_kb_response(articles, offer_ticket=is_issue)
-
-    token_log.append({
-        "node": "deterministic_workflow",
-        "model": settings.openai_model,
-        "prompt_tokens": _estimate_tokens(latest_text),
-        "completion_tokens": _estimate_tokens(response_text),
-        "total_tokens": _estimate_tokens(latest_text) + _estimate_tokens(response_text),
-        "latency_ms": 0.0,
-    })
+        response_text, synth_tokens = _synthesize_kb_answer(
+            query=latest_text,
+            articles=articles,
+            offer_ticket=is_issue,
+            logger=logger,
+            emp_id=emp_id,
+            thread_id=thread_id,
+        )
+        token_log.append(synth_tokens)
 
     if is_issue:
         return {

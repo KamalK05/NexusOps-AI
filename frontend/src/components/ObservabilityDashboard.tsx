@@ -15,6 +15,7 @@ import {
   YAxis,
 } from 'recharts'
 import { Activity, Clock, Cpu, DollarSign, Wrench } from 'lucide-react'
+import FeedbackReviewPanel from './FeedbackReviewPanel'
 
 export interface ParsedLog {
   timestamp?: string
@@ -318,6 +319,9 @@ export default function ObservabilityDashboard({ logs, sessionMetrics }: Props) 
           </div>
         </div>
       </div>
+
+      {/* User Feedback Review Panel */}
+      <FeedbackReviewPanel />
     </div>
   )
 }

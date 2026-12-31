@@ -83,3 +83,4 @@ backend/logs/
 __MACOSX/
 Thumbs.db
 *.tmp
+backend/evals/promoted_feedback_evals.jsonl

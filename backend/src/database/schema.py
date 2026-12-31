@@ -179,6 +179,20 @@ def init_db(db_path: Path = settings.db_path) -> None:
                 FOREIGN KEY (employee_id) REFERENCES employees(employee_id)
             );
 
+            CREATE TABLE IF NOT EXISTS message_feedback (
+                feedback_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                thread_id TEXT NOT NULL,
+                message_index INTEGER,
+                employee_id TEXT NOT NULL,
+                user_query TEXT NOT NULL,
+                assistant_response TEXT NOT NULL,
+                last_intent TEXT,
+                rating INTEGER NOT NULL CHECK (rating IN (-1, 1)),  -- 1 = thumbs up, -1 = thumbs down
+                comment TEXT,
+                promoted_to_eval INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+
             CREATE INDEX IF NOT EXISTS idx_reporting_manager ON employee_reporting(manager_id, is_active);
             CREATE INDEX IF NOT EXISTS idx_reporting_employee ON employee_reporting(employee_id, is_active);
             CREATE INDEX IF NOT EXISTS idx_tickets_employee_id ON tickets(employee_id);
@@ -188,6 +202,8 @@ def init_db(db_path: Path = settings.db_path) -> None:
             CREATE INDEX IF NOT EXISTS idx_approvals_approver_status ON pending_approvals(approver_id, status);
             CREATE INDEX IF NOT EXISTS idx_approvals_requester ON pending_approvals(requester_id);
             CREATE INDEX IF NOT EXISTS idx_leave_tx_emp_year ON leave_transactions(employee_id, year);
+            CREATE INDEX IF NOT EXISTS idx_feedback_rating ON message_feedback (rating, promoted_to_eval, created_at);
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_feedback_unique_turn ON message_feedback (thread_id, message_index, employee_id);
             """
         )
         _ensure_schema_columns(conn)

@@ -27,6 +27,11 @@ from src.database.employees import (
     get_team_employee_ids,
     list_employees,
 )
+from src.database.feedback import (
+    list_feedback,
+    mark_feedback_promoted,
+    save_message_feedback,
+)
 from src.database.leaves import (
     count_business_days,
     deduct_leave_atomic,
@@ -82,5 +87,8 @@ __all__ = [
     "count_business_days",
     "deduct_leave_atomic",
     "get_leave_balances",
-    "normalize_leave_type",  
+    "normalize_leave_type",
+    "save_message_feedback",
+    "list_feedback",
+    "mark_feedback_promoted",
 ]

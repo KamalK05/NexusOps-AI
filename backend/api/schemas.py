@@ -1,6 +1,6 @@
 """Pydantic request and response schemas for the IT & HR Operations Assistant REST API."""
 
-from typing import Any
+from typing import Any, Literal, Optional
 from pydantic import BaseModel, Field
 
 
@@ -117,3 +117,13 @@ class LifecycleRequest(BaseModel):
     employee_id: str = Field(..., min_length=1, description="Target Employee ID")
     effective_date: str = Field(..., min_length=1, description="YYYY-MM-DD start or last working day")
     notes: str = Field(default="", description="Optional HR notes")
+
+
+class FeedbackRequest(BaseModel):
+    thread_id: str
+    message_index: Optional[int] = None
+    user_query: str = Field(..., min_length=1)
+    assistant_response: str = Field(..., min_length=1)
+    last_intent: Optional[str] = None
+    rating: Literal[-1, 1]
+    comment: Optional[str] = None

@@ -13,6 +13,8 @@ import {
   Send,
   ShieldCheck,
   SquarePen,
+  ThumbsDown,
+  ThumbsUp,
   Ticket as TicketIcon,
   UserMinus,
   UserPlus,
@@ -20,7 +22,8 @@ import {
 } from 'lucide-react'
 import {
   normalizeKbPath,
-  sendChatMessage,
+  streamChatMessage,
+  submitChatFeedback,
   type AuthUser,
   type EvidenceArticle,
   type FlowStep,
@@ -78,7 +81,11 @@ export default function ChatTab({
 }: ChatTabProps) {
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
+  const [liveSteps, setLiveSteps] = useState<{ label: string; detail?: string }[]>([])
   const [expandedTrace, setExpandedTrace] = useState<Record<number, boolean>>({})
+  const [feedbackByIdx, setFeedbackByIdx] = useState<Record<number, 1 | -1>>({})
+  const [toastMsg, setToastMsg] = useState<string | null>(null)
+  const toastTimerRef = useRef<number | null>(null)
   const chatEndRef = useRef<HTMLDivElement | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
 
@@ -90,7 +97,7 @@ export default function ChatTab({
     if (!isEmpty) {
       chatEndRef.current?.scrollIntoView({ behavior: 'smooth' })
     }
-  }, [messages, sending, isEmpty])
+  }, [messages, sending, liveSteps, isEmpty])
 
   useEffect(() => {
     const el = textareaRef.current
@@ -101,10 +108,56 @@ export default function ChatTab({
     }
   }, [input])
 
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) {
+        window.clearTimeout(toastTimerRef.current)
+      }
+    }
+  }, [])
+
+  function showToast(msg: string) {
+    setToastMsg(msg)
+    if (toastTimerRef.current) {
+      window.clearTimeout(toastTimerRef.current)
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToastMsg(null)
+    }, 2500)
+  }
+
   function handleKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
       handleSend(e as unknown as React.FormEvent)
+    }
+  }
+
+  async function handleFeedback(idx: number, rating: 1 | -1) {
+    const assistantMsg = messages[idx]
+    const prevUserMsg = [...messages.slice(0, idx)]
+      .reverse()
+      .find((m) => m.role === 'user')
+    if (!assistantMsg || !prevUserMsg) return
+
+    setFeedbackByIdx((prev) => ({ ...prev, [idx]: rating }))
+    try {
+      await submitChatFeedback({
+        thread_id: threadId,
+        message_index: idx,
+        user_query: prevUserMsg.content,
+        assistant_response: assistantMsg.content,
+        last_intent: assistantMsg.intent ?? undefined,
+        rating,
+      })
+      showToast(
+        rating === 1
+          ? 'Thanks for the feedback!'
+          : 'Feedback recorded — we will use this to improve.',
+      )
+    } catch (err) {
+      console.error('Failed to save feedback', err)
+      showToast('Could not save feedback. Please try again.')
     }
   }
 
@@ -115,8 +168,18 @@ export default function ChatTab({
     setMessages((prev) => [...prev, { role: 'user', content: text }])
     setInput('')
     setSending(true)
+    setLiveSteps([{ label: 'Starting workflow' }])
+
     try {
-      const res = await sendChatMessage(threadId, text)
+      const res = await streamChatMessage(threadId, text, (ev) => {
+        if (ev.event === 'node' && ev.label) {
+          setLiveSteps((prev) =>
+            prev[prev.length - 1]?.label === ev.label
+              ? prev
+              : [...prev, { label: ev.label!, detail: ev.detail }],
+          )
+        }
+      })
       const usage = res.token_usage || res.token_info
       setMessages((prev) => [
         ...prev,
@@ -158,6 +221,7 @@ export default function ChatTab({
       ])
     } finally {
       setSending(false)
+      setLiveSteps([])
     }
   }
 
@@ -370,33 +434,53 @@ export default function ChatTab({
                             </div>
 
                             {isExpanded && (
-                              <div className="rounded-lg bg-slate-50 border border-slate-200 p-2.5 text-[11px] font-mono text-slate-700 space-y-2 max-h-60 overflow-y-auto">
+                              <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 text-xs text-slate-700 space-y-3 max-h-64 overflow-y-auto">
                                 {m.flowSteps && m.flowSteps.length > 0 && (
                                   <div>
-                                    <div className="font-semibold text-slate-500 uppercase tracking-wider mb-1">
+                                    <div className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider mb-2">
                                       Workflow Steps
                                     </div>
-                                    <ul className="space-y-0.5">
-                                      {m.flowSteps.map((step, sIdx) => (
-                                        <li key={sIdx}>
-                                          <span className="text-indigo-600 font-semibold">
-                                            {String(step.node || step.step || `Step ${sIdx + 1}`)}
-                                          </span>
-                                          {step.status ? ` [${step.status}]` : ''}
-                                          {step.message || step.detail
-                                            ? ` — ${step.message || step.detail}`
-                                            : ''}
-                                        </li>
-                                      ))}
-                                    </ul>
+                                    <div className="relative space-y-2.5 pl-1">
+                                      {m.flowSteps.map((step, sIdx) => {
+                                        const isLast = sIdx === m.flowSteps!.length - 1
+                                        const label = String(step.node || step.step || `Step ${sIdx + 1}`)
+                                        const detail = step.message || step.detail
+                                        return (
+                                          <div key={sIdx} className="relative flex items-start gap-2.5">
+                                            {!isLast && (
+                                              <span
+                                                aria-hidden="true"
+                                                className="absolute left-[3.5px] top-3 bottom-[-12px] w-px bg-slate-200"
+                                              />
+                                            )}
+                                            <span className="mt-1.5 h-2 w-2 rounded-full bg-emerald-500 shrink-0 z-10" />
+                                            <div className="min-w-0 leading-snug">
+                                              <div className="flex flex-wrap items-center gap-1.5">
+                                                <span className="font-medium text-slate-800">{label}</span>
+                                                {step.status && (
+                                                  <span className="rounded px-1.5 py-0.5 text-[10px] font-medium bg-emerald-50 text-emerald-700">
+                                                    {step.status}
+                                                  </span>
+                                                )}
+                                              </div>
+                                              {detail && (
+                                                <span className="block text-[11px] text-slate-500 mt-0.5">
+                                                  {String(detail)}
+                                                </span>
+                                              )}
+                                            </div>
+                                          </div>
+                                        )
+                                      })}
+                                    </div>
                                   </div>
                                 )}
                                 {m.toolEvents && m.toolEvents.length > 0 && (
-                                  <div>
-                                    <div className="font-semibold text-slate-500 uppercase tracking-wider mb-1">
+                                  <div className="pt-2 border-t border-slate-200/80">
+                                    <div className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider mb-1.5">
                                       Tool Events
                                     </div>
-                                    <pre className="whitespace-pre-wrap break-all">
+                                    <pre className="whitespace-pre-wrap break-all font-mono text-[11px] text-slate-600">
                                       {JSON.stringify(m.toolEvents, null, 2)}
                                     </pre>
                                   </div>
@@ -405,13 +489,92 @@ export default function ChatTab({
                             )}
                           </div>
                         )}
+
+                        <div className="mt-2 flex items-center gap-0.5">
+                          <button
+                            type="button"
+                            onClick={() => handleFeedback(i, 1)}
+                            title="Good response"
+                            aria-label="Good response"
+                            aria-pressed={feedbackByIdx[i] === 1}
+                            className={`inline-flex h-7 w-7 items-center justify-center rounded-full transition-colors ${
+                              feedbackByIdx[i] === 1
+                                ? 'text-blue-600 bg-blue-50'
+                                : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800'
+                            }`}
+                          >
+                            <ThumbsUp
+                              className="h-4 w-4"
+                              strokeWidth={1.75}
+                              fill={feedbackByIdx[i] === 1 ? 'currentColor' : 'none'}
+                            />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleFeedback(i, -1)}
+                            title="Bad response"
+                            aria-label="Bad response"
+                            aria-pressed={feedbackByIdx[i] === -1}
+                            className={`inline-flex h-7 w-7 items-center justify-center rounded-full transition-colors ${
+                              feedbackByIdx[i] === -1
+                                ? 'text-slate-600 bg-slate-200'
+                                : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800'
+                            }`}
+                          >
+                            <ThumbsDown
+                              className="h-4 w-4"
+                              strokeWidth={1.75}
+                              fill={feedbackByIdx[i] === -1 ? 'currentColor' : 'none'}
+                            />
+                          </button>
+                        </div>
                       </>
                     )}
                   </div>
                 </div>
               )
             })}
-            {sending && <div className="text-xs text-slate-400 animate-pulse">Thinking...</div>}
+            {sending && (
+              <div className="flex flex-col items-start">
+                <div className="min-w-[240px] rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
+                  <div className="relative space-y-2.5 pl-1">
+                    {liveSteps.map((step, idx) => {
+                      const isCurrent = idx === liveSteps.length - 1
+                      const isLast = idx === liveSteps.length - 1
+                      return (
+                        <div key={idx} className="relative flex items-start gap-2.5 text-xs">
+                          {!isLast && (
+                            <span
+                              aria-hidden="true"
+                              className="absolute left-[3.5px] top-3 bottom-[-12px] w-px bg-slate-200"
+                            />
+                          )}
+                          {isCurrent ? (
+                            <span className="mt-1 h-2 w-2 rounded-full bg-indigo-500 animate-pulse shrink-0 z-10" />
+                          ) : (
+                            <span className="mt-1 h-2 w-2 rounded-full bg-emerald-500 shrink-0 z-10" />
+                          )}
+                          <div className="min-w-0">
+                            <span
+                              className={
+                                isCurrent ? 'font-medium text-indigo-700' : 'text-slate-500'
+                              }
+                            >
+                              {step.label}
+                            </span>
+                            {step.detail && (
+                              <span className="block text-[11px] font-normal text-slate-400">
+                                {step.detail}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
             <div ref={chatEndRef} />
           </div>
         )}
@@ -467,6 +630,16 @@ export default function ChatTab({
           </form>
         </div>
       </div>
+
+      {toastMsg && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 rounded-full bg-slate-900 px-4 py-2 text-xs font-medium text-white shadow-lg transition-opacity"
+        >
+          {toastMsg}
+        </div>
+      )}
     </div>
   )
 }

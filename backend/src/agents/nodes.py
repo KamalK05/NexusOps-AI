@@ -37,6 +37,28 @@ from src.tools import TOOLS
 
 logger = get_logger("it_ops.graph", settings.log_dir, settings.log_level)
 
+INTENT_TOOL_MAP: dict[str, set[str]] = {
+    "approval_action": {"list_approvals", "decide_approval"},
+    "self_service": {
+        "submit_leave_request",
+        "submit_expense_request",
+        "request_hr_letter",
+        "check_leave_balance",
+    },
+    "lifecycle_action": {"trigger_lifecycle_workflow"},
+    "email_send": {"send_employee_email"},
+}
+
+
+def _select_tools_for_intent(intent: str | None) -> list[Any]:
+    if not intent:
+        return TOOLS
+    allowed = INTENT_TOOL_MAP.get(intent)
+    if not allowed:
+        return TOOLS
+    filtered = [t for t in TOOLS if getattr(t, "name", "") in allowed]
+    return filtered or TOOLS
+
 
 def context_and_intent_node(state: AssistantState, config: RunnableConfig) -> dict[str, Any]:
     """Loads the authenticated employee profile from SQLite without allowing chat text to overwrite it."""
@@ -93,6 +115,32 @@ def agent_decision_node(state: AssistantState, config: RunnableConfig) -> dict[s
     is_post_tool_return = bool(all_messages) and isinstance(all_messages[-1], ToolMessage)
     is_bare_emp_id = bool(_extract_employee_id(latest_text)) and len(latest_text.strip()) <= 12
     is_email_flow_active = detect_email_flow_active(state, all_messages, latest_text)
+
+    # Fast-path deterministic summary for read-only list_approvals tool return
+    if is_post_tool_return and getattr(all_messages[-1], "name", None) == "list_approvals":
+        try:
+            approval_payload = json.loads(all_messages[-1].content)
+        except (TypeError, json.JSONDecodeError):
+            approval_payload = None
+
+        items = (
+            approval_payload.get("approvals", approval_payload)
+            if isinstance(approval_payload, dict)
+            else approval_payload
+        )
+        if isinstance(items, list) and len(items) == 0:
+            steps = _append_step(
+                steps,
+                "Fast Path",
+                "Returned empty approvals summary without extra LLM call",
+                emp_id,
+            )
+            return {
+                "messages": [AIMessage(content="You currently have no pending approvals.")],
+                "flow_steps": steps,
+                "token_usage_log": token_log[-30:],
+                "last_intent": "direct_response",
+            }
 
     pending_esc, pending_comp, pending_lookup = clear_stale_pending_states(
         latest_text,
@@ -316,7 +364,8 @@ def agent_decision_node(state: AssistantState, config: RunnableConfig) -> dict[s
             f" | Email: {emp_profile.get('email') or 'Unknown'}"
         )
 
-    llm = get_resilient_llm(temperature=0.1).bind_tools(TOOLS)
+    active_tools = _select_tools_for_intent(route.intent if route is not None else None)
+    llm = get_resilient_llm(temperature=0.1).bind_tools(active_tools)
     msgs_with_ctx: list[Any] = [
         SystemMessage(content=SYSTEM_PROMPT),
         SystemMessage(content=session_info),

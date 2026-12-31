@@ -9,6 +9,7 @@ import socket
 from typing import Any
 from urllib.parse import urlparse
 
+from api.chat_router import router as chat_router
 from api.webhooks import router as webhooks_router
 from fastapi import Body, Depends, FastAPI, File, Form, HTTPException, Query, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -20,6 +21,7 @@ from api.schemas import (
     AuthUser,
     ChatRequest,
     ChatResponse,
+    FeedbackRequest,
     HealthResponse,
     LoginRequest,
     LoginResponse,
@@ -52,10 +54,12 @@ from src.database.db import (
     init_db,
     list_document_jobs,
     list_employees,
+    list_feedback,
     lookup_tickets,
     list_approvals,
     get_ops_analytics,
     get_team_employee_ids,
+    save_message_feedback,
 )
 from src.database.telemetry import init_telemetry_table
 from src.graph import build_assistant_graph, create_sqlite_checkpointer
@@ -98,6 +102,7 @@ app = FastAPI(
 )
 
 app.include_router(webhooks_router)
+app.include_router(chat_router)
 
 app.add_middleware(
     CORSMiddleware,
@@ -117,6 +122,7 @@ def _get_graph():
         graph = build_assistant_graph(checkpointer=checkpointer)
         app.state.graph = graph
     return graph
+
 
 def _is_mail_mcp_reachable(timeout: float = 0.5) -> bool:
     url = os.getenv("MAIL_MCP_URL", "http://127.0.0.1:8001")
@@ -141,6 +147,7 @@ def _is_manager_or_admin(user: dict[str, Any]) -> bool:
     if emp_id:
         return bool(get_team_employee_ids(emp_id, include_self=False))
     return False
+
 
 def _is_org_wide_viewer(user: dict[str, Any]) -> bool:
     if user.get("is_admin"):
@@ -215,138 +222,6 @@ def auth_me(current_user: dict[str, Any] = Depends(get_current_user)) -> AuthUse
         gender=current_user.get("gender") or "other",
         is_support_agent=int(current_user.get("is_support_agent") or 0),
         is_admin=int(current_user.get("is_admin") or 0),
-    )
-
-
-@app.get("/api/v1/sessions/{thread_id}", response_model=SessionStateResponse, tags=["Agent"])
-def get_session_state(
-    thread_id: str,
-    current_user: dict[str, Any] = Depends(get_current_user),
-) -> SessionStateResponse:
-    """Hydrates saved conversation messages, tool events, and flow steps from LangGraph checkpoints."""
-    graph = _get_graph()
-    snapshot = graph.get_state({"configurable": {"thread_id": thread_id}})
-    values = snapshot.values if snapshot and snapshot.values else {}
-
-    history: list[dict[str, Any]] = []
-    for msg in values.get("messages", []):
-        mtype = getattr(msg, "type", None)
-        if mtype == "human" and msg.content:
-            history.append({"role": "user", "content": msg.content})
-        elif mtype == "ai" and msg.content and not getattr(msg, "tool_calls", None):
-            history.append({"role": "assistant", "content": msg.content})
-
-    return SessionStateResponse(
-        thread_id=thread_id,
-        chat_history=history,
-        last_tool_events=values.get("tool_events", []),
-        token_usage_log=values.get("token_usage_log", []),
-        flow_steps=values.get("flow_steps", []),
-        last_created_ticket=values.get("last_created_ticket"),
-        known_employee_id=values.get("employee_id") or current_user["employee_id"],
-    )
-
-
-@app.post("/api/v1/chat", response_model=ChatResponse, tags=["Agent"])
-def chat_turn(
-    payload: ChatRequest,
-    current_user: dict[str, Any] = Depends(get_current_user),
-) -> ChatResponse:
-    """Executes one conversational turn against the compiled LangGraph workflow."""
-    if current_user.get("is_admin"):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Admin accounts are restricted to monitoring, tickets, and document polishing.",
-        )
-
-    graph = _get_graph()
-    config = {"configurable": {"thread_id": payload.thread_id}}
-
-    prev_snapshot = graph.get_state(config)
-    prev_values = prev_snapshot.values if prev_snapshot and prev_snapshot.values else {}
-    prev_ev_count = len(prev_values.get("tool_events", []))
-    prev_tok_count = len(prev_values.get("token_usage_log", []))
-
-    graph_input: dict[str, Any] = {
-        "messages": [HumanMessage(content=payload.message)],
-        "employee_id": current_user["employee_id"],
-    }
-
-    try:
-        result = graph.invoke(graph_input, config=config)
-    except Exception as exc:
-        logger.error("Agent invocation failed", extra={"thread_id": payload.thread_id, "error": str(exc)}, exc_info=True)
-        fallback_reply = (
-            "I hit a temporary error while processing your request, so your draft/state was kept. "
-            "Please retry in a moment."
-        )
-        fallback_tokens = TokenSummary(
-            prompt_tokens=max(1, len(payload.message.split())),
-            completion_tokens=max(1, len(fallback_reply.split())),
-            total_tokens=max(2, len(payload.message.split()) + len(fallback_reply.split())),
-        )
-        return ChatResponse(
-            thread_id=payload.thread_id,
-            reply=fallback_reply,
-            employee_id=current_user["employee_id"],
-            last_intent="error_fallback",
-            last_created_ticket=prev_values.get("last_created_ticket"),
-            tools_used=[],
-            token_usage=fallback_tokens,
-            token_info=fallback_tokens,
-            evidence=[],
-            new_tool_events=[],
-            flow_steps=prev_values.get("flow_steps", []),
-        )
-
-    all_events = result.get("tool_events", [])
-    new_events = all_events[prev_ev_count:]
-
-    ai_msgs = [m for m in result.get("messages", []) if getattr(m, "type", None) == "ai" and m.content]
-    reply_text = ai_msgs[-1].content if ai_msgs else "Done."
-
-    token_log = result.get("token_usage_log", [])
-    turn_tokens = token_log[prev_tok_count:]
-    p_sum = sum(x.get("prompt_tokens", 0) for x in turn_tokens)
-    c_sum = sum(x.get("completion_tokens", 0) for x in turn_tokens)
-    t_sum = sum(x.get("total_tokens", 0) for x in turn_tokens)
-    if t_sum == 0:
-        p_sum = max(1, len(payload.message.split()))
-        c_sum = max(1, len(reply_text.split()))
-        t_sum = p_sum + c_sum
-
-    token_summary = TokenSummary(
-        prompt_tokens=p_sum,
-        completion_tokens=c_sum,
-        total_tokens=t_sum,
-    )
-
-    tools_used: list[str] = list(
-        dict.fromkeys(
-            ev["tool_name"]
-            for ev in new_events
-            if ev.get("tool_name")
-        )
-    )
-
-    evidence_articles: list[dict[str, Any]] = []
-    for ev in new_events:
-        if ev.get("tool_name") == "knowledge_search":
-            arts = (ev.get("payload") or {}).get("articles") or []
-            evidence_articles.extend(arts)
-
-    return ChatResponse(
-        thread_id=payload.thread_id,
-        reply=reply_text,
-        employee_id=result.get("employee_id"),
-        last_intent=result.get("last_intent"),
-        last_created_ticket=result.get("last_created_ticket"),
-        tools_used=tools_used,
-        token_usage=token_summary,
-        token_info=token_summary,
-        evidence=evidence_articles,
-        new_tool_events=new_events,
-        flow_steps=result.get("flow_steps", []),
     )
 
 
@@ -760,6 +635,7 @@ def trigger_batch_sweep(
             detail="Admin privileges required to trigger a batch sweep.",
         )
     return run_batch_ticket_assignment()
+
 
 @app.get("/api/v1/approvals", tags=["Approvals"])
 def get_approvals(
