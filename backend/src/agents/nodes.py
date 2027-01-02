@@ -4,13 +4,19 @@ import json
 import time
 from typing import Any
 
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
 
 from src.agents.flows.guards import (
+    apply_tool_guardrails,
     clear_stale_pending_states,
     detect_email_flow_active,
+    handle_duplicate_email_confirmation,
+    handle_email_cancellation,
+    handle_empty_approvals_fast_path,
+    handle_lifecycle_rbac_precheck,
     handle_mail_disabled_gate,
+    is_reply_to_assistant_question,
 )
 from src.agents.flows.kb_search import handle_kb_search
 from src.agents.flows.ticket_completion import handle_completion_flow
@@ -24,6 +30,8 @@ from src.agents.helpers import (
     _extract_employee_id,
     _extract_ticket_id,
     _select_model_window,
+    build_agent_messages,
+    extract_token_usage,
 )
 from src.agents.intent_router import classify_intent
 from src.agents.prompts import SYSTEM_PROMPT
@@ -115,32 +123,26 @@ def agent_decision_node(state: AssistantState, config: RunnableConfig) -> dict[s
     is_post_tool_return = bool(all_messages) and isinstance(all_messages[-1], ToolMessage)
     is_bare_emp_id = bool(_extract_employee_id(latest_text)) and len(latest_text.strip()) <= 12
     is_email_flow_active = detect_email_flow_active(state, all_messages, latest_text)
+    has_pending_email = bool(state.get("pending_email"))
+    last_ai_text = next(
+        (
+            str(m.content).lower()
+            for m in reversed(all_messages[:-1])
+            if getattr(m, "type", None) == "ai" and m.content
+        ),
+        "",
+    )
 
-    # Fast-path deterministic summary for read-only list_approvals tool return
-    if is_post_tool_return and getattr(all_messages[-1], "name", None) == "list_approvals":
-        try:
-            approval_payload = json.loads(all_messages[-1].content)
-        except (TypeError, json.JSONDecodeError):
-            approval_payload = None
-
-        items = (
-            approval_payload.get("approvals", approval_payload)
-            if isinstance(approval_payload, dict)
-            else approval_payload
-        )
-        if isinstance(items, list) and len(items) == 0:
-            steps = _append_step(
-                steps,
-                "Fast Path",
-                "Returned empty approvals summary without extra LLM call",
-                emp_id,
-            )
-            return {
-                "messages": [AIMessage(content="You currently have no pending approvals.")],
-                "flow_steps": steps,
-                "token_usage_log": token_log[-30:],
-                "last_intent": "direct_response",
-            }
+    # 1. Fast-path & email confirmation/cancellation guards
+    early = handle_empty_approvals_fast_path(
+        is_post_tool_return=is_post_tool_return,
+        all_messages=all_messages,
+        emp_id=emp_id,
+        steps=steps,
+        token_log=token_log,
+    )
+    if early is not None:
+        return early
 
     pending_esc, pending_comp, pending_lookup = clear_stale_pending_states(
         latest_text,
@@ -152,102 +154,44 @@ def agent_decision_node(state: AssistantState, config: RunnableConfig) -> dict[s
         dict(state.get("pending_assigned_lookup") or {}),
     )
 
-    # Guard against a duplicate bare "yes" immediately after an email was already sent
-    if not is_post_tool_return and latest_text.strip().lower() in {"yes", "y", "confirm", "send"}:
-        last_ai_text = next(
-            (
-                str(m.content).lower()
-                for m in reversed(all_messages[:-1])
-                if getattr(m, "type", None) == "ai" and m.content
-            ),
-            "",
-        )
-        if not state.get("pending_email") and (
-            "status: email sent" in last_ai_text or "email sent to" in last_ai_text
-        ):
-            steps = _append_step(
-                steps,
-                "Duplicate Confirmation Guard",
-                "Ignored duplicate confirmation after email was already sent",
-                emp_id,
-            )
-            return {
-                "messages": [
-                    AIMessage(
-                        content=(
-                            "Your previous email has already been sent, so I didn't send a duplicate. "
-                            "Let me know if you'd like to compose a new email or help with anything else."
-                        )
-                    )
-                ],
-                "pending_email": None,
-                "flow_steps": steps,
-                "token_usage_log": token_log[-30:],
-                "last_intent": "direct_response",
-            }
-
-    # Deterministic cancellation guard when user replies NO / cancel to an email prompt
-    if not is_post_tool_return and latest_text.strip().lower() in {
-        "no",
-        "n",
-        "nope",
-        "cancel",
-        "dont send",
-        "don't send",
-        "stop",
-        "abort",
-    }:
-        last_ai_text = next(
-            (
-                str(m.content).lower()
-                for m in reversed(all_messages[:-1])
-                if getattr(m, "type", None) == "ai" and m.content
-            ),
-            "",
-        )
-        email_prompt_active = bool(state.get("pending_email")) or is_email_flow_active or any(
-            cue in last_ai_text
-            for cue in (
-                "yes / no",
-                "yes or no",
-                "resend the email",
-                "send this email",
-                "confirm with yes",
-            )
-        )
-        if email_prompt_active:
-            steps = _append_step(
-                steps,
-                "Email Cancellation Guard",
-                "Cleared pending email after user declined confirmation",
-                emp_id,
-            )
-            return {
-                "messages": [
-                    AIMessage(
-                        content="Okay, I've cancelled the email and won't send it. Let me know if you need anything else!"
-                    )
-                ],
-                "pending_email": None,
-                "pending_escalation": None,
-                "flow_steps": steps,
-                "token_usage_log": token_log[-30:],
-                "last_intent": "direct_response",
-            }
-
-    _last_ai = next(
-        (
-            str(m.content).lower()
-            for m in reversed(all_messages[:-1])
-            if getattr(m, "type", None) == "ai" and m.content
+    for guard_result in (
+        handle_duplicate_email_confirmation(
+            is_post_tool_return=is_post_tool_return,
+            latest_text=latest_text,
+            last_ai_text=last_ai_text,
+            has_pending_email=has_pending_email,
+            emp_id=emp_id,
+            steps=steps,
+            token_log=token_log,
         ),
-        "",
+        handle_email_cancellation(
+            is_post_tool_return=is_post_tool_return,
+            latest_text=latest_text,
+            last_ai_text=last_ai_text,
+            has_pending_email=has_pending_email,
+            is_email_flow_active=is_email_flow_active,
+            emp_id=emp_id,
+            steps=steps,
+            token_log=token_log,
+        ),
+    ):
+        if guard_result is not None:
+            return guard_result
+
+    # 2. Conversational follow-up detection & intent classification
+    is_followup_reply = (
+        not is_post_tool_return
+        and not (pending_esc or pending_comp or pending_lookup)
+        and is_reply_to_assistant_question(last_ai_text, latest_text)
     )
 
-    # Structured Pydantic intent classification (skipped on post-tool returns & active pending flows)
     route = None
-    if not is_post_tool_return and not (pending_esc or pending_comp or pending_lookup or is_email_flow_active):
-        route = classify_intent(latest_text, last_ai_text=_last_ai, config=config)
+    if (
+        not is_post_tool_return
+        and not is_followup_reply
+        and not (pending_esc or pending_comp or pending_lookup or is_email_flow_active)
+    ):
+        route = classify_intent(latest_text, last_ai_text=last_ai_text, config=config)
         if route is not None:
             steps = _append_step(
                 steps,
@@ -256,16 +200,23 @@ def agent_decision_node(state: AssistantState, config: RunnableConfig) -> dict[s
                 emp_id,
             )
 
-    allow_kb_search = route is None or route.intent in {"policy_lookup", "incident_report"}
-    if route is not None and route.intent in {
-        "self_service",
-        "approval_action",
-        "lifecycle_action",
-        "email_send",
-    }:
-        allow_kb_search = False
+    allow_ticket_heuristic = not is_followup_reply and (
+        route is None or route.intent == "incident_report"
+    )
+    allow_kb_search = not is_followup_reply and (
+        route is None or route.intent in {"policy_lookup", "incident_report"}
+    )
 
+    # 3. Deterministic workflow & security handlers
     for result in (
+        handle_lifecycle_rbac_precheck(
+            is_post_tool_return=is_post_tool_return,
+            route_intent=route.intent if route is not None else None,
+            latest_text=latest_text,
+            emp_id=emp_id,
+            emp_profile=emp_profile,
+            steps=steps,
+        ),
         handle_mail_disabled_gate(
             is_post_tool_return=is_post_tool_return,
             is_email_flow_active=is_email_flow_active,
@@ -308,7 +259,9 @@ def agent_decision_node(state: AssistantState, config: RunnableConfig) -> dict[s
             steps=steps,
             tool_events=tool_events,
         ),
-        handle_direct_ticket_request(
+        None
+        if not allow_ticket_heuristic
+        else handle_direct_ticket_request(
             state=state,
             all_messages=all_messages,
             latest_text=latest_text,
@@ -338,6 +291,7 @@ def agent_decision_node(state: AssistantState, config: RunnableConfig) -> dict[s
         if result is not None:
             return result
 
+    # 4. Build context + PII-redacted prompt stack & invoke LLM
     mentioned_tid = _extract_ticket_id(latest_text)
     grounded_ticket_ctx = ""
     if mentioned_tid:
@@ -357,41 +311,20 @@ def agent_decision_node(state: AssistantState, config: RunnableConfig) -> dict[s
         config=config,
     )
 
-    session_info = f"[Session State] Authenticated employee_id: {emp_id or 'None'}"
-    if emp_profile:
-        session_info += (
-            f" | Name: {emp_profile.get('full_name') or 'Unknown'}"
-            f" | Email: {emp_profile.get('email') or 'Unknown'}"
-        )
-
-    leave_rule = (
-        "[Leave Rule] For single-day leave requests (e.g., 'on YYYY-MM-DD'), "
-        "set end_date equal to start_date and submit directly without asking for an end date "
-        "or adding email signature notes."
+    scrubbed_msgs, combined_mapping = build_agent_messages(
+        system_prompt=SYSTEM_PROMPT,
+        emp_id=emp_id,
+        emp_profile=emp_profile,
+        grounded_ticket_ctx=grounded_ticket_ctx,
+        updated_summary=updated_summary,
+        window_msgs=window_msgs,
     )
-
-    active_tools = _select_tools_for_intent(route.intent if route is not None else None)
+    active_tools = (
+        TOOLS
+        if is_followup_reply
+        else _select_tools_for_intent(route.intent if route is not None else None)
+    )
     llm = get_resilient_llm(temperature=0.1).bind_tools(active_tools)
-    msgs_with_ctx: list[Any] = [
-        SystemMessage(content=SYSTEM_PROMPT),
-        SystemMessage(content=session_info),
-        SystemMessage(content=leave_rule),
-    ]
-    if grounded_ticket_ctx:
-        msgs_with_ctx.append(SystemMessage(content=grounded_ticket_ctx))
-    if updated_summary:
-        msgs_with_ctx.append(SystemMessage(content=f"[Earlier Summary]\n{updated_summary}"))
-    msgs_with_ctx.extend(window_msgs)
-
-    combined_mapping: dict[str, str] = {}
-    scrubbed_msgs: list[Any] = []
-    for m in msgs_with_ctx:
-        if isinstance(m, HumanMessage) and isinstance(m.content, str):
-            r = pii_redactor.redact(m.content)
-            combined_mapping.update(r.mapping)
-            scrubbed_msgs.append(HumanMessage(content=r.redacted_text))
-        else:
-            scrubbed_msgs.append(m)
 
     try:
         ai_resp: AIMessage = llm.invoke(scrubbed_msgs, config=config)
@@ -401,109 +334,35 @@ def agent_decision_node(state: AssistantState, config: RunnableConfig) -> dict[s
             extra={"employee_id": emp_id, "thread_id": thread_id, "error": str(exc)},
             exc_info=True,
         )
-        fallback_msg = AIMessage(
-            content=(
-                "I hit a temporary error while finishing your request, so no action was lost. "
-                "Please retry in a moment."
-            )
-        )
         return {
-            "messages": [fallback_msg],
+            "messages": [
+                AIMessage(
+                    content=(
+                        "I hit a temporary error while finishing your request, so no action was lost. "
+                        "Please retry in a moment."
+                    )
+                )
+            ],
             "flow_steps": steps,
             "error_message": str(exc),
             "last_intent": "error_fallback",
         }
 
-    # Deterministic guardrails: enforce RBAC, prevent double tool calls, and block ID spoofing
-    role_title = str((emp_profile or {}).get("role_title") or "")
-    is_hr = str((emp_profile or {}).get("department") or "").strip().upper() == "HR"
-    is_admin = bool((emp_profile or {}).get("is_admin"))
-    is_manager = is_admin or any(
-        k in role_title.lower() for k in ("manager", "lead", "head", "director", "ceo", "vp", "chief")
+    # 5. Deterministic RBAC / anti-spoofing / deduplication guardrails
+    blocked_result, steps = apply_tool_guardrails(
+        ai_resp=ai_resp,
+        emp_id=emp_id,
+        emp_profile=emp_profile,
+        steps=steps,
     )
-
-    if getattr(ai_resp, "tool_calls", None):
-        names = {tc.get("name") for tc in ai_resp.tool_calls}
-
-        if "trigger_lifecycle_workflow" in names and "create_ticket" in names:
-            ai_resp.tool_calls = [
-                tc for tc in ai_resp.tool_calls if tc.get("name") != "create_ticket"
-            ]
-            steps = _append_step(
-                steps,
-                "Lifecycle Guard",
-                "Dropped redundant create_ticket alongside trigger_lifecycle_workflow",
-                emp_id,
-            )
-
-        if "trigger_lifecycle_workflow" in names and not (is_hr or is_admin):
-            steps = _append_step(
-                steps,
-                "RBAC Guard",
-                f"Blocked trigger_lifecycle_workflow for non-HR user {emp_id}",
-                emp_id,
-            )
-            return {
-                "messages": [
-                    AIMessage(
-                        content=(
-                            "Access denied: Only **HR** team members or **Admins** can initiate "
-                            "onboarding or offboarding workflows. No tickets or emails were created."
-                        )
-                    )
-                ],
-                "flow_steps": steps,
-                "last_intent": "rbac_denied",
-            }
-
-        if "decide_approval" in names:
-            if not is_manager:
-                steps = _append_step(
-                    steps,
-                    "RBAC Guard",
-                    f"Blocked decide_approval for non-manager user {emp_id}",
-                    emp_id,
-                )
-                return {
-                    "messages": [
-                        AIMessage(
-                            content=(
-                                "Access denied: Only **Managers** (IT/HR) or **Admins** can approve "
-                                "or reject approval requests."
-                            )
-                        )
-                    ],
-                    "flow_steps": steps,
-                    "last_intent": "rbac_denied",
-                }
-            for tc in ai_resp.tool_calls:
-                if tc.get("name") == "decide_approval" and isinstance(tc.get("args"), dict):
-                    tc["args"]["approver_id"] = emp_id
-
-        # Anti-spoofing & single-day end_date normalization for self-service leave requests
-        for tc in ai_resp.tool_calls:
-            if tc.get("name") in {
-                "submit_leave_request",
-                "submit_expense_request",
-                "request_hr_letter",
-                "check_leave_balance",
-            } and isinstance(tc.get("args"), dict):
-                tc["args"]["employee_id"] = emp_id
-                if tc.get("name") == "submit_leave_request":
-                    start_val = tc["args"].get("start_date")
-                    if start_val and not tc["args"].get("end_date"):
-                        tc["args"]["end_date"] = start_val
+    if blocked_result is not None:
+        return blocked_result
 
     if isinstance(ai_resp.content, str) and combined_mapping:
         ai_resp.content = pii_redactor.restore(ai_resp.content, combined_mapping)
 
     latency_ms = round((time.perf_counter() - t0) * 1000, 2)
-    usage = getattr(ai_resp, "usage_metadata", None) or {}
-    resp_meta = getattr(ai_resp, "response_metadata", None) or {}
-    legacy_usage = resp_meta.get("token_usage") or resp_meta.get("usage") or {}
-    p_tok = int(usage.get("input_tokens") or legacy_usage.get("prompt_tokens") or legacy_usage.get("input_tokens") or 0)
-    c_tok = int(usage.get("output_tokens") or legacy_usage.get("completion_tokens") or legacy_usage.get("output_tokens") or 0)
-    t_tok = int(usage.get("total_tokens") or legacy_usage.get("total_tokens") or (p_tok + c_tok))
+    p_tok, c_tok, t_tok = extract_token_usage(ai_resp)
 
     if sum_token_entry:
         token_log.append(sum_token_entry)

@@ -11,6 +11,10 @@ class LifecycleWorkflowInput(BaseModel):
     employee_id: str = Field(..., description="Target employee ID, e.g. 'EMP0001'")
     effective_date: str = Field(..., description="YYYY-MM-DD start date or last working day")
     notes: str = Field(default="", description="Optional HR notes")
+    triggered_by: str = Field(
+        default="CHAT_AGENT",
+        description="Authenticated HR/Admin employee ID (injected automatically by guardrails; do not guess).",
+    )
 
 
 @tool("trigger_lifecycle_workflow", args_schema=LifecycleWorkflowInput)
@@ -19,6 +23,7 @@ def trigger_lifecycle_workflow_tool(
     employee_id: str,
     effective_date: str,
     notes: str = "",
+    triggered_by: str = "CHAT_AGENT",
 ) -> dict:
     """Starts an HR Onboarding or Offboarding workflow, creating parallel CORPIT-/CORPHR- tickets and sending a lifecycle email via mail-mcp."""
     try:
@@ -26,7 +31,7 @@ def trigger_lifecycle_workflow_tool(
             action=action,
             employee_id=employee_id,
             effective_date=effective_date,
-            triggered_by="CHAT_AGENT",
+            triggered_by=triggered_by,
             notes=notes,
         )
     except ValueError as exc:

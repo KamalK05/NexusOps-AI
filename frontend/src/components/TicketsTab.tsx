@@ -1,4 +1,4 @@
-import type { Ticket } from '../lib/api'
+import type { Ticket } from '../lib/tickets'
 
 interface TicketsTabProps {
   tickets: Ticket[]

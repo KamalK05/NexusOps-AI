@@ -6,7 +6,7 @@ import {
   markAllNotificationsRead,
   markNotificationRead,
   type NotificationItem,
-} from '../lib/api'
+} from '../lib/notifications'
 
 interface NotificationBellProps {
   onNavigate?: (target: 'chat' | 'tickets' | 'approvals') => void

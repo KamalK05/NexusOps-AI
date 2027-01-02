@@ -1,19 +1,15 @@
 import { useEffect, useState } from 'react'
+import { clearAccessToken, setOnUnauthorized } from './lib/http'
+import { fetchCurrentUser, type AuthUser } from './lib/auth'
+import { fetchTickets, type Ticket } from './lib/tickets'
+import { fetchApprovals, type ApprovalItem } from './lib/approvals'
 import {
   checkHealth,
-  clearAccessToken,
-  fetchApprovals,
-  fetchCurrentUser,
   fetchDailyLogs,
   fetchKbDoc,
-  fetchTickets,
   normalizeKbPath,
-  setOnUnauthorized,
-  type ApprovalItem,
-  type AuthUser,
   type HealthResponse,
-  type Ticket,
-} from './lib/api'
+} from './lib/ops'
 import AnalyticsCards from './components/AnalyticsCards'
 import ApprovalsTab from './components/ApprovalsTab'
 import ChatTab, { type ChatMsg } from './components/ChatTab'

@@ -23,12 +23,12 @@ Modern IT & HR teams juggle repetitive tickets, scattered runbooks, leave approv
 | :--- | :--- |
 | 🎫 **Smart Ticket Triage & Bidirectional Jira Sync** | Classifies IT (`CORPIT-*`) & HR (`CORPHR-*`) requests, creates Jira Cloud issues, keeps SQLite in two-phase sync, and receives secret-verified Jira Cloud webhooks (`/api/v1/webhooks/jira`) with atomic `BEGIN IMMEDIATE` updates and clean, deduplicated logging. |
 | 🗓️ **Leave Management & Self-Service** | Weekend-aware business-day calculation (Mon–Fri), overlap blocking across `PENDING`/`APPROVED` requests, pending-balance accounting (`effective_available = remaining - pending`), and atomic deduction on manager approval without creating redundant `CORPHR-*` tickets. |
-| ✅ **Manager Approval Chains & RBAC** | Role-based approval workflows (`LEAVE_REQUEST`, `HARDWARE_UPGRADE`, etc.) with strict anti-spoofing (`approver_id`/`employee_id` enforced from session identity). |
-| 🚀 **Lifecycle Workflows** | Automated employee **Onboarding** and **Offboarding** ticket fan-out (`CORPIT-*` & `CORPHR-*`) with Mail MCP notifications. |
+| ✅ **Manager Approval Chains & RBAC** | Role-based approval workflows (`LEAVE_REQUEST`, `HARDWARE_UPGRADE`, etc.) with pre-LLM HR/Admin lifecycle gating, generic follow-up question protection (`is_reply_to_assistant_question`), and strict anti-spoofing (`approver_id`/`employee_id`/`triggered_by` enforced from session identity). |
+| 🚀 **Lifecycle Workflows** | Automated employee **Onboarding** and **Offboarding** ticket fan-out (`CORPIT-*` & `CORPHR-*`) with authenticated `triggered_by` audit records and Mail MCP notifications. |
 | 🤖 **Automated Batch Dispatch & SLA Monitor** | Background workers assign unassigned `Open` tickets to specialists with the lowest workload and send idempotent SLA warning/breach alerts. |
 | 📚 **Hybrid Policy & Runbook Q&A** | Fuses **ChromaDB** cosine similarity with **BM25** lexical search, applies a `0.55` relevance threshold to suppress out-of-KB false positives, supports typo-tolerant semantic routing (`"VPN pilocy"`), and cites exact local Markdown policy anchors while bypassing KB search on multi-turn self-service follow-ups. |
 | ⚡ **Node-Level NDJSON Streaming & Fast-Paths** | `/api/v1/chat/stream` emits clean `stream_mode="updates"` node traces rendered as a vertical pulse timeline in `ChatTab.tsx`, paired with intent-scoped tool binding (`INTENT_TOOL_MAP`) and deterministic fast-paths for empty `list_approvals` lookups. |
-| 👍 **User Feedback & Promote-to-Eval Loop** | Thumbs up/down ratings per assistant turn persisted in SQLite `message_feedback`, RBAC-scoped `FeedbackReviewPanel.tsx`, and one-click promotion of dislikes to `backend/src/evals/promoted_feedback_evals.jsonl` (gitignored runtime staging inbox). |
+| 👍 **User Feedback & Promote-to-Eval Loop** | Thumbs up/down ratings per assistant turn persisted in SQLite `message_feedback`, RBAC-scoped `FeedbackReviewPanel.tsx`, and one-click promotion of dislikes to `backend/evals/promoted_feedback_evals.jsonl` (gitignored runtime staging inbox). |
 | 📧 **Mail MCP Integration** | Standalone FastMCP Streamable HTTP server (`0.0.0.0:8001`) paired with `mail_mcp_client.py` for user-initiated emails and automated ticket/approval/SLA notifications. |
 | 📝 **HITL Document Polisher** | Streams a 6-node **Plan → Approve → Execute → Review → Judge → Grounding** pipeline for `.md`, `.txt`, and `.docx` files. |
 | 📊 **Observability & Analytics** | Stores structured telemetry in indexed SQLite `telemetry_events` and visualizes tool usage, avg latency, prompt/completion tokens, estimated USD cost, SLA compliance, and process/node breakdown with **Recharts**. |
@@ -54,13 +54,13 @@ Modern IT & HR teams juggle repetitive tickets, scattered runbooks, leave approv
 ```mermaid
 flowchart LR
     subgraph UI["Frontend (frontend/)"]
-        A["React + Vite App\nfrontend/src/App.tsx"] --> B["Tab Components\nSidebar · Login · Chat · Tickets · Approvals · Polisher · Logs · Feedback"]
+        A["React + Vite App\nfrontend/src/App.tsx"] --> B["Tab Components\nSidebar · Login · Chat · Tickets · Approvals · Leaves · Polisher · Logs · Feedback"]
         B --> B2["Analytics & Observability\nAnalyticsCards · ObservabilityDashboard · FeedbackReviewPanel"]
-        A --> C["API Client\nfrontend/src/lib/api.ts"]
+        A --> C["API Client Modules\nfrontend/src/lib/{http,auth,chat,tickets,approvals,leaves,notifications,ops,quickActions}.ts"]
     end
 
     subgraph API["Backend API (backend/api/)"]
-        C -->|HTTP / JSON & NDJSON| D["FastAPI Server\nmain.py · chat_router.py · webhooks.py · schemas.py"]
+        C -->|HTTP / JSON & NDJSON| D["FastAPI Gateway & Routers\nmain.py · deps.py · auth_router.py · chat_router.py · tickets_router.py · approvals_router.py · leaves_router.py · documents_router.py · notifications_router.py · ops_router.py · webhooks.py · schemas.py"]
     end
 
     subgraph Core["Orchestration (backend/src/)"]
@@ -90,7 +90,7 @@ flowchart LR
 stateDiagram-v2
     [*] --> LoadState : Thread ID / Checkpointer (checkpoints.db)
     LoadState --> InputGuardrail : PII Scrubbing (backend/src/security/pii_guard.py)
-    InputGuardrail --> IntentRouter : Semantic Pydantic Router + Intent-Scoped Tool Binding
+    InputGuardrail --> IntentRouter : Pre-LLM RBAC + Follow-Up Guard + Intent Router
     IntentRouter --> KBSearch : ChromaDB + BM25 (min_hybrid_score=0.55)
     IntentRouter --> SelfServiceTool : Leave / Approvals / Expenses / HR Letter
     IntentRouter --> JiraTool : backend/src/tools/ -> client/jira_client.py
@@ -101,7 +101,7 @@ stateDiagram-v2
     JiraTool --> SynthesizeResponse
     MailTool --> SynthesizeResponse
     DirectReply --> SynthesizeResponse
-    SynthesizeResponse --> RestorePII : Restore Placeholders
+    SynthesizeResponse --> RestorePII : Tool Guardrails + Restore Placeholders
     RestorePII --> [*] : Persist Checkpoint & Return
 ```
 
@@ -129,10 +129,24 @@ flowchart TD
 NexusOps-AI/
 ├── backend/
 │   ├── api/
-│   │   ├── main.py                      # FastAPI gateway, lifespan bootstrap & core routes
-│   │   ├── chat_router.py               # Chat, NDJSON node streaming, sessions & feedback/eval routes
+│   │   ├── __init__.py
+│   │   ├── main.py                      # FastAPI gateway, lifespan bootstrap & router registration
+│   │   ├── deps.py                      # Shared auth/RBAC & request dependencies
+│   │   ├── auth_router.py               # JWT login & session endpoints
+│   │   ├── chat_router.py               # Chat, NDJSON node streaming, sessions & feedback routes
+│   │   ├── tickets_router.py            # Ticket CRUD, transitions & Jira sync endpoints
+│   │   ├── approvals_router.py          # Manager approval queue & decision endpoints
+│   │   ├── leaves_router.py             # Leave balances, requests & calendar endpoints
+│   │   ├── documents_router.py          # HITL Document Polisher upload/stream/export routes
+│   │   ├── notifications_router.py      # In-app notification feed & read-state routes
+│   │   ├── ops_router.py                # Logs, analytics & observability endpoints
 │   │   ├── webhooks.py                  # Secret-verified Jira Cloud webhook endpoint
 │   │   └── schemas.py                   # Pydantic request/response contracts
+│   ├── evals/
+│   │   ├── golden_kb_eval.json          # 20 retrieval + typo, OOB, routing & multi-turn cases
+│   │   ├── promote_feedback.py          # Feedback-to-eval promotion helper
+│   │   ├── promoted_feedback_evals.jsonl  # Runtime promoted dislikes inbox (gitignored / EFS)
+│   │   └── run_evals.py                 # Offline RAG, routing & regression evaluation runner
 │   ├── data/
 │   │   ├── kb_docs/                     # Versioned enterprise Markdown policies & runbooks
 │   │   ├── chroma_db/                   # Runtime ChromaDB vector store (gitignored / EFS)
@@ -142,20 +156,20 @@ NexusOps-AI/
 │   │   ├── agents/
 │   │   │   ├── __init__.py              # Re-exports build_assistant_graph & checkpointer
 │   │   │   ├── main_graph.py            # StateGraph wiring & SQLite checkpointer
-│   │   │   ├── nodes.py                 # Thin orchestrator w/ intent-scoped tools, fast-paths & RBAC
+│   │   │   ├── nodes.py                 # Thin orchestrator delegating guards, routing & flows
+│   │   │   ├── intent_router.py         # Structured Pydantic intent classifier
 │   │   │   ├── flows/                   # Modular deterministic workflow handlers
 │   │   │   │   ├── __init__.py
-│   │   │   │   ├── guards.py            # Mail MCP gate & stale pending-state cleanup
+│   │   │   │   ├── guards.py            # Pre-LLM RBAC gate, follow-up guard, Mail MCP gate, fast-paths & tool guardrails
 │   │   │   │   ├── ticket_completion.py # Verified ticket completion ('Done') flow
 │   │   │   │   ├── ticket_lookup.py     # Assigned tickets & employee lookup flows
 │   │   │   │   ├── ticket_creation.py   # Guided escalation, direct ticket & KB-first check
 │   │   │   │   └── kb_search.py         # Standalone hybrid KB search handler w/ 0.55 filter
-│   │   │   ├── helpers.py               # Intent classifiers, relevance filter & summarizer
+│   │   │   ├── helpers.py               # Intent classifiers, build_agent_messages, extract_token_usage & summarizer
 │   │   │   └── prompts/
 │   │   │       ├── __init__.py
 │   │   │       └── system_prompts.py    # Versioned system & summary prompts
 │   │   ├── client/
-│   │   │   ├── __init__.py
 │   │   │   ├── jira_client.py           # Jira Cloud REST API client & transitions
 │   │   │   └── mail_mcp_client.py       # Client for Mail MCP Server (:8001)
 │   │   ├── tools/
@@ -166,11 +180,10 @@ NexusOps-AI/
 │   │   │   ├── ticket_tools.py          # Ticket lookup, create & Done transition tools
 │   │   │   ├── self_service_tools.py    # Leave submission, balance checks & HR self-service
 │   │   │   ├── approval_tool.py         # Manager approval decision tool (RBAC-guarded)
-│   │   │   ├── lifecycle_tool.py        # Onboarding/offboarding workflow trigger tool
+│   │   │   ├── lifecycle_tool.py        # Onboarding/offboarding tool w/ injected triggered_by audit ID
 │   │   │   ├── email_tools.py           # Employee-to-employee email tool (Mail MCP)
 │   │   │   └── doc_tools.py             # Document polisher tool
 │   │   ├── batch/
-│   │   │   ├── __init__.py
 │   │   │   ├── batch_assigner.py        # Background workload-aware ticket dispatch worker
 │   │   │   ├── sla_monitor.py           # SLA warning/breach detection & alerting sweep
 │   │   │   └── worker.py                # Standalone single-instance worker CLI
@@ -184,14 +197,12 @@ NexusOps-AI/
 │   │   │   ├── tickets.py               # Ticket CRUD, transitions & SLA updates
 │   │   │   ├── approvals.py             # Approval request CRUD & decision persistence
 │   │   │   ├── leaves.py                # Business days, overlap checks, pending days & atomic deduction
+│   │   │   ├── notifications.py         # Notification persistence & read-state queries
+│   │   │   ├── telemetry.py             # Telemetry event recording & log queries
 │   │   │   ├── documents.py             # Document Polisher job audit log persistence
 │   │   │   ├── feedback.py              # User message feedback CRUD & eval promotion flag
 │   │   │   ├── jira_sync.py             # Atomic BEGIN IMMEDIATE Jira webhook sync
-│   │   │   └── analytics.py             # Ops, SLA compliance & telemetry_events aggregations
-│   │   ├── evals/
-│   │   │   ├── golden_kb_eval.json      # 20 retrieval + typo, OOB, routing & multi-turn cases
-│   │   │   ├── run_evals.py             # Offline RAG, routing & regression evaluation runner
-│   │   │   └── promoted_feedback_evals.jsonl  # Runtime promoted dislikes inbox (gitignored / EFS)
+│   │   │   └── analytics.py             # Ops, SLA compliance & telemetry aggregations
 │   │   ├── knowledge/
 │   │   │   ├── kb_ingestion.py          # ChromaDB + BM25 hybrid RAG & SHA-256 manifest sync
 │   │   │   └── kb_viewer.py             # Local Markdown policy reader
@@ -204,7 +215,6 @@ NexusOps-AI/
 │   │   │   ├── auth.py                  # JWT authentication & RBAC dependencies
 │   │   │   └── pii_guard.py             # Reversible PII redaction guardrail
 │   │   ├── workflows/
-│   │   │   ├── __init__.py
 │   │   │   ├── approval_service.py      # Manager approval chain & atomic leave resolution
 │   │   │   ├── lifecycle_service.py     # Onboarding/offboarding ticket fan-out workflow
 │   │   │   ├── doc_io.py                # .md / .txt / .docx parsing & export
@@ -212,7 +222,7 @@ NexusOps-AI/
 │   │   └── graph.py                     # Backward-compatible re-export shim
 │   ├── tests/
 │   │   ├── conftest.py                  # Shared offline pytest fixtures
-│   │   ├── unit/                        # Fast unit tests (RBAC, SLA, approvals, PII, etc.)
+│   │   ├── unit/                        # Fast unit tests (RBAC, SLA, approvals, PII, leave norm, etc.)
 │   │   └── integration/                 # FastAPI, SQLite, leave management & hybrid RAG tests
 │   ├── mail_mcp_server.py               # FastMCP Streamable HTTP SMTP email server (:8001)
 │   ├── Dockerfile.mail-mcp              # Mail MCP container image (binds 0.0.0.0:8001)
@@ -228,14 +238,23 @@ NexusOps-AI/
 │   │   │   ├── ChatTab.tsx              # Ops Assistant chat & vertical node-trace viewer
 │   │   │   ├── TicketsTab.tsx           # Tickets dashboard table
 │   │   │   ├── ApprovalsTab.tsx         # Manager approvals queue (approve/reject)
+│   │   │   ├── LeavesTab.tsx            # Employee leave balances & requests view
 │   │   │   ├── PolisherTab.tsx          # HITL Document Polisher UI
 │   │   │   ├── LogsTab.tsx              # Searchable telemetry log viewer + analytics
+│   │   │   ├── NotificationBell.tsx     # In-app notification popover & read toggles
 │   │   │   ├── FeedbackReviewPanel.tsx  # RBAC-scoped feedback review & Promote to Eval UI
 │   │   │   ├── AnalyticsCards.tsx       # Summary KPI cards for ops/SLA/approvals
 │   │   │   ├── KbDocDrawer.tsx          # Slide-over Markdown policy viewer
 │   │   │   └── ObservabilityDashboard.tsx  # Recharts KPIs, Tool/Token/Cost & Process charts
 │   │   ├── lib/
-│   │   │   ├── api.ts                   # Typed REST & NDJSON streaming API client
+│   │   │   ├── http.ts                  # Shared fetch wrapper & auth header injection
+│   │   │   ├── auth.ts                  # Auth & session API helpers
+│   │   │   ├── chat.ts                  # Chat & NDJSON streaming API helpers
+│   │   │   ├── tickets.ts               # Tickets API helpers
+│   │   │   ├── approvals.ts             # Approvals API helpers
+│   │   │   ├── leaves.ts                # Leaves API helpers
+│   │   │   ├── notifications.ts         # Notifications API helpers
+│   │   │   ├── ops.ts                   # Logs, analytics & feedback API helpers
 │   │   │   └── quickActions.ts          # Chat quick-action prompt definitions
 │   │   ├── index.css                    # Tailwind CSS entry
 │   │   └── main.tsx                     # React root mount
@@ -247,14 +266,14 @@ NexusOps-AI/
 │   ├── SYSTEM_DESIGN.md                 # Deep-dive architecture specification
 │   └── AWS_DEPLOYMENT_PLAN.md           # Production deployment plan for AWS ECS Fargate
 ├── sample_docs/                         # Ready-to-test drafts for the Document Polisher
-├── .github/workflows/ci.yml             # CI: pytest, RAG eval & frontend build
+├── .github/workflows/                   # CI & deployment workflows (ci.yml, deploy-ecs.yml)
 ├── .dockerignore                        # Docker build context exclusions
 ├── .env.example                         # Environment variable template
 ├── docker-compose.yml                   # One-command local parity stack
 └── README.md
 ```
 
-> **Committed vs. Runtime Data:** `backend/data/kb_docs/` and `sample_docs/` are versioned source assets. `backend/data/chroma_db/`, `backend/data/sqlite-db/`, `backend/logs/`, and `backend/src/evals/promoted_feedback_evals.jsonl` are generated at runtime (gitignored locally and mounted on persistent volumes in production).
+> **Committed vs. Runtime Data:** `backend/data/kb_docs/` and `sample_docs/` are versioned source assets. `backend/data/chroma_db/`, `backend/data/sqlite-db/`, `backend/logs/`, and `backend/evals/promoted_feedback_evals.jsonl` are generated at runtime (gitignored locally and mounted on persistent volumes in production).
 
 ---
 
@@ -287,7 +306,7 @@ OLLAMA_MODEL=llama3.2
 
 # --- Jira Cloud Integration (optional; runs in local SQLite mode if unset) ---
 JIRA_ENABLED=false
-JIRA_BASE_URL=[https://your-domain.atlassian.net](https://your-domain.atlassian.net)
+JIRA_BASE_URL=https://your-domain.atlassian.net
 JIRA_EMAIL=you@company.com
 JIRA_API_TOKEN=your_jira_api_token
 JIRA_WEBHOOK_SECRET=your_jira_webhook_secret
@@ -316,7 +335,7 @@ SMTP_USERNAME=your-nexusops-bot@gmail.com
 SMTP_PASSWORD=your-16-char-app-password
 SMTP_FROM_NAME=NexusOps AI (No-Reply)
 SMTP_FROM_EMAIL=
-MAIL_MCP_URL=[http://127.0.0.1:8001/mcp](http://127.0.0.1:8001/mcp)
+MAIL_MCP_URL=http://127.0.0.1:8001/mcp
 
 # --- Observability (optional) ---
 LANGSMITH_TRACING=false
@@ -329,13 +348,13 @@ LANGSMITH_PROJECT=it-ops-assistant
 ### 2. Local Setup (FastAPI + Mail MCP + React)
 
 ```bash
-# Terminal 1: FastAPI backend ([http://127.0.0.1:8000](http://127.0.0.1:8000))
+# Terminal 1: FastAPI backend (http://127.0.0.1:8000)
 python -m venv .venv
 source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -r backend/requirements.txt
 PYTHONPATH=backend uvicorn api.main:app --reload --port 8000
 
-# Terminal 2 (optional): Mail MCP Server ([http://127.0.0.1:8001/mcp](http://127.0.0.1:8001/mcp))
+# Terminal 2 (optional): Mail MCP Server (http://127.0.0.1:8001/mcp)
 # Required only when MAIL_ENABLED=true
 source .venv/bin/activate   # Windows: .venv\Scripts\activate
 python backend/mail_mcp_server.py
@@ -384,16 +403,16 @@ NexusOps-AI includes an offline, zero-cost unit/integration test suite plus a Hy
 ```bash
 # Run from inside backend/ (recommended)
 cd backend
-python -m pytest tests/unit -v
-python -m pytest tests/integration -v
-LANGCHAIN_TRACING_V2=false python src/evals/run_evals.py
+PYTHONPATH=. python3 -m pytest tests/unit -v
+PYTHONPATH=. python3 -m pytest tests/integration -v
+LANGCHAIN_TRACING_V2=false PYTHONPATH=. python3 evals/run_evals.py
 
 # Or from the repository root
 PYTHONPATH=backend .venv/bin/python -m pytest backend/tests -v
-LANGCHAIN_TRACING_V2=false PYTHONPATH=backend .venv/bin/python backend/src/evals/run_evals.py
+LANGCHAIN_TRACING_V2=false PYTHONPATH=backend .venv/bin/python backend/evals/run_evals.py
 ```
 
-### Latest Offline Eval Benchmarks (`backend/src/evals/run_evals.py`)
+### Latest Offline Eval Benchmarks (`backend/evals/run_evals.py`)
 
 | Eval Suite | Cases | Result | Key Metrics |
 | :--- | :--- | :--- | :--- |
@@ -410,6 +429,7 @@ LANGCHAIN_TRACING_V2=false PYTHONPATH=backend .venv/bin/python backend/src/evals
 | `backend/tests/unit/test_rbac_guards.py` | RBAC guards on lifecycle/approvals/logs/analytics, anti-spoofing (`approver_id`/`employee_id`), and multi-turn self-service KB-bypass |
 | `backend/tests/unit/test_approval_chain.py` | Approval workflow authorization, `APPROVED`/`REJECTED` transitions, and ticket creation for non-leave requests |
 | `backend/tests/unit/test_lifecycle_workflow.py` | Onboarding & offboarding ticket fan-out (`CORPIT-*`/`CORPHR-*`) and email notification dispatch |
+| `backend/tests/unit/test_leave_single_day_normalization.py` | Single-day leave `end_date` normalization and session-bound `employee_id` enforcement |
 | `backend/tests/unit/test_ops_analytics.py` | Ticket, SLA breach/compliance, and approval summary aggregations |
 | `backend/tests/unit/test_sla_monitor.py` | SLA warning/breach detection and idempotent no-duplicate alert sweeps |
 | `backend/tests/unit/test_email_tool.py` | Employee email validation, `reply_to` handling, and `on_behalf_of` footer |

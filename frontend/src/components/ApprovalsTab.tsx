@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { CheckCircle2, Clock, XCircle } from 'lucide-react'
-import { decideApproval, type ApprovalItem } from '../lib/api'
+import { decideApproval, type ApprovalItem } from '../lib/approvals'
 
 interface Props {
   approvals: ApprovalItem[]

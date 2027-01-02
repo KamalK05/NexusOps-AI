@@ -1,6 +1,6 @@
 import React, { useState } from 'react'
 import { Lock, User } from 'lucide-react'
-import { login, type AuthUser } from '../lib/api'
+import { login, type AuthUser } from '../lib/auth'
 
 interface LoginViewProps {
   onSuccess: (user: AuthUser) => void

@@ -7,7 +7,7 @@ import {
   ShieldCheck,
   Ticket as TicketIcon,
 } from 'lucide-react'
-import { fetchAnalyticsSummary, type OpsAnalyticsSummary } from '../lib/api'
+import { fetchAnalyticsSummary, type OpsAnalyticsSummary } from '../lib/ops'
 
 export default function AnalyticsCards() {
   const [data, setData] = useState<OpsAnalyticsSummary | null>(null)

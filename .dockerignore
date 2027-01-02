@@ -37,3 +37,5 @@ evals/
 sample_docs/
 *.md
 !backend/data/kb_docs/*.md
+backend/logs
+backend/data/uploads

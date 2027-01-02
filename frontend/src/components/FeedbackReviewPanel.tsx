@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { CheckCircle2, FlaskConical, RefreshCw, ThumbsDown, ThumbsUp } from 'lucide-react'
-import { fetchChatFeedback, promoteFeedbackToEval, type FeedbackItem } from '../lib/api'
+import { fetchChatFeedback, promoteFeedbackToEval, type FeedbackItem } from '../lib/chat'
 
 type FilterMode = 'all' | 'dislike' | 'like'
 

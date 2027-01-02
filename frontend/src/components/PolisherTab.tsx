@@ -8,7 +8,8 @@ import {
   Upload,
   XCircle,
 } from 'lucide-react'
-import { downloadDocument, streamNdjson } from '../lib/api'
+import { streamNdjson } from "../lib/http";
+import { downloadDocument } from "../lib/ops";
 
 type DocStatus =
   | 'idle'

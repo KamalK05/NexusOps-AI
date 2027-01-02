@@ -48,7 +48,7 @@ HR_KEYWORDS = (
 )
 
 _TICKET_VERB_RE = re.compile(
-    r"\b(?:raise|create|open|log|file|submit|make)\b.{0,25}\b(?:ticket|request)\b",
+    r"\b(?:raise|create|open|log|file|submit|make)\b.{0,25}\b(?:ticket|request|jira|incident|bug)\b",
     re.IGNORECASE,
 )
 
@@ -129,7 +129,7 @@ def is_vague_ticket_request(text: str) -> bool:
     stripped = re.sub(
         r"^(?:hi|hello|hey)?[,\s]*(?:can|could|would|will)?\s*(?:you\s+)?(?:please\s+)?(?:help\s+me\s+(?:to\s+)?)?"
         r"(?:raise|create|open|log|file|submit|make)\s+(?:a\s+|an\s+|new\s+)?"
-        r"(?:support\s+|it\s+|hr\s+)?(?:ticket|request)\s*(?:regarding|for|about|on|with)?\s*",
+        r"(?:support\s+|it\s+|hr\s+)?(?:ticket|request|jira|incident|bug)\s*(?:regarding|for|about|on|with)?\s*",
         "",
         cleaned,
         flags=re.IGNORECASE,
@@ -140,7 +140,8 @@ def is_vague_ticket_request(text: str) -> bool:
         if w not in {
             "a", "an", "the", "my", "our", "some", "any", "issue", "issues",
             "problem", "problems", "help", "support", "it", "hr", "ticket",
-            "request", "please", "with", "for", "regarding", "about", "on", "access"
+            "request", "jira", "incident", "bug", "please", "with", "for",
+            "regarding", "about", "on", "access"
         }
     ]
 

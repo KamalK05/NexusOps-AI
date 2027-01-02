@@ -8,7 +8,8 @@ import {
   ShieldCheck,
   Ticket as TicketIcon,
 } from 'lucide-react'
-import type { AuthUser, HealthResponse } from '../lib/api'
+import type { AuthUser } from '../lib/auth'
+import type { HealthResponse } from '../lib/ops'
 import EmployeeAvatar from './EmployeeAvatar'
 import NotificationBell from './NotificationBell'
 

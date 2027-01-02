@@ -390,3 +390,74 @@ def _select_model_window(
     }
     restored_summary = pii_redactor.restore(str(sum_resp.content).strip(), redacted_tx.mapping)
     return restored_summary, cutoff, recent_msgs, token_entry
+
+def build_agent_messages(
+    *,
+    system_prompt: str,
+    emp_id: str | None,
+    emp_profile: dict[str, Any] | None,
+    grounded_ticket_ctx: str,
+    updated_summary: str | None,
+    window_msgs: list[Any],
+) -> tuple[list[Any], dict[str, str]]:
+    """Builds the context-enriched prompt stack and PII-redacts HumanMessage contents."""
+    session_info = f"[Session State] Authenticated employee_id: {emp_id or 'None'}"
+    if emp_profile:
+        session_info += (
+            f" | Name: {emp_profile.get('full_name') or 'Unknown'}"
+            f" | Email: {emp_profile.get('email') or 'Unknown'}"
+        )
+
+    leave_rule = (
+        "[Leave Rule] For single-day leave requests (e.g., 'on YYYY-MM-DD'), "
+        "set end_date equal to start_date and submit directly without asking for an end date "
+        "or adding email signature notes."
+    )
+
+    msgs_with_ctx: list[Any] = [
+        SystemMessage(content=system_prompt),
+        SystemMessage(content=session_info),
+        SystemMessage(content=leave_rule),
+    ]
+    if grounded_ticket_ctx:
+        msgs_with_ctx.append(SystemMessage(content=grounded_ticket_ctx))
+    if updated_summary:
+        msgs_with_ctx.append(SystemMessage(content=f"[Earlier Summary]\n{updated_summary}"))
+    msgs_with_ctx.extend(window_msgs)
+
+    combined_mapping: dict[str, str] = {}
+    scrubbed_msgs: list[Any] = []
+    for m in msgs_with_ctx:
+        if isinstance(m, HumanMessage) and isinstance(m.content, str):
+            r = pii_redactor.redact(m.content)
+            combined_mapping.update(r.mapping)
+            scrubbed_msgs.append(HumanMessage(content=r.redacted_text))
+        else:
+            scrubbed_msgs.append(m)
+
+    return scrubbed_msgs, combined_mapping
+
+
+def extract_token_usage(ai_resp: AIMessage) -> tuple[int, int, int]:
+    """Extracts (prompt_tokens, completion_tokens, total_tokens) from LangChain AIMessage metadata."""
+    usage = getattr(ai_resp, "usage_metadata", None) or {}
+    resp_meta = getattr(ai_resp, "response_metadata", None) or {}
+    legacy_usage = resp_meta.get("token_usage") or resp_meta.get("usage") or {}
+    p_tok = int(
+        usage.get("input_tokens")
+        or legacy_usage.get("prompt_tokens")
+        or legacy_usage.get("input_tokens")
+        or 0
+    )
+    c_tok = int(
+        usage.get("output_tokens")
+        or legacy_usage.get("completion_tokens")
+        or legacy_usage.get("output_tokens")
+        or 0
+    )
+    t_tok = int(
+        usage.get("total_tokens")
+        or legacy_usage.get("total_tokens")
+        or (p_tok + c_tok)
+    )
+    return p_tok, c_tok, t_tok

@@ -20,16 +20,16 @@ import {
   UserPlus,
   Wrench,
 } from 'lucide-react'
+import { normalizeKbPath } from '../lib/ops'
+import type { AuthUser } from '../lib/auth'
 import {
-  normalizeKbPath,
   streamChatMessage,
   submitChatFeedback,
-  type AuthUser,
   type EvidenceArticle,
   type FlowStep,
   type TokenSummary,
   type ToolEvent,
-} from '../lib/api'
+} from '../lib/chat'
 import { getQuickActionsForUser, type QuickActionIcon } from '../lib/quickActions'
 import type { SessionTurnMetric } from './ObservabilityDashboard'
 
@@ -232,7 +232,12 @@ export default function ChatTab({
         {onNewChat && (
           <button
             type="button"
-            onClick={onNewChat}
+            onClick={() => {
+              setFeedbackByIdx({})
+              setExpandedTrace({})
+              setToastMsg(null)
+              onNewChat()
+            }}
             disabled={isEmpty || sending}
             title={`Thread: ${threadId}`}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700 disabled:opacity-40 transition"
@@ -581,7 +586,17 @@ export default function ChatTab({
       </div>
 
       {/* Centered Modern Composer */}
-      <div className="bg-slate-50/80 backdrop-blur-sm border-t border-slate-200/70 px-6 py-4 shrink-0">
+      <div className="relative bg-slate-50/80 backdrop-blur-sm border-t border-slate-200/70 px-6 py-4 shrink-0">
+        {toastMsg && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="absolute -top-12 left-1/2 -translate-x-1/2 z-50 rounded-full bg-indigo-900 border border-indigo-400/30 px-5 py-2 text-[13px] font-medium tracking-normal text-white shadow-lg whitespace-nowrap"
+          >
+            {toastMsg}
+          </div>
+        )}
+
         <div className="max-w-4xl mx-auto space-y-2.5">
           {!isEmpty && (
             <div className="flex flex-wrap items-center gap-2">
@@ -630,16 +645,6 @@ export default function ChatTab({
           </form>
         </div>
       </div>
-
-      {toastMsg && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 rounded-full bg-slate-900 px-4 py-2 text-xs font-medium text-white shadow-lg transition-opacity"
-        >
-          {toastMsg}
-        </div>
-      )}
     </div>
   )
 }

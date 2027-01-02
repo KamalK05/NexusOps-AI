@@ -5,7 +5,7 @@ import {
   fetchLeaveRequests,
   type LeaveBalanceItem,
   type LeaveRequestItem,
-} from '../lib/api'
+} from '../lib/leaves'
 
 export default function LeavesTab() {
   const currentYear = new Date().getFullYear()

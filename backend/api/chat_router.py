@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
 from langchain_core.messages import HumanMessage
 
+from api.deps import get_graph, is_manager_or_admin, is_org_wide_viewer
 from api.schemas import (
     ChatRequest,
     ChatResponse,
@@ -18,12 +19,10 @@ from api.schemas import (
 from src.config.config import settings
 from src.database.db import (
     get_team_employee_ids,
-    init_db,
     list_feedback,
     mark_feedback_promoted,
     save_message_feedback,
 )
-from src.graph import build_assistant_graph, create_sqlite_checkpointer
 from src.logging.logger import get_logger
 from src.security.auth import get_current_user
 
@@ -41,32 +40,31 @@ NODE_LABELS: dict[str, str] = {
 }
 
 
-def _get_graph(request: Request):
-    graph = getattr(request.app.state, "graph", None)
-    if graph is None:
-        settings.configure_langsmith()
-        init_db()
-        checkpointer = create_sqlite_checkpointer(settings.checkpoint_db_path)
-        graph = build_assistant_graph(checkpointer=checkpointer)
-        request.app.state.graph = graph
-    return graph
+def _prepare_chat_turn(
+    payload: ChatRequest,
+    request: Request,
+    current_user: dict[str, Any],
+):
+    if current_user.get("is_admin"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin accounts are restricted to monitoring, tickets, and document polishing.",
+        )
 
-
-def _is_manager_or_admin(user: dict[str, Any]) -> bool:
-    if user.get("is_admin"):
-        return True
-    role = str(user.get("role_title") or "").lower()
-    if any(k in role for k in ("manager", "lead", "head", "director", "ceo", "vp", "chief")):
-        return True
-    emp_id = user.get("employee_id")
-    return bool(emp_id and get_team_employee_ids(emp_id, include_self=False))
-
-
-def _is_org_wide_viewer(user: dict[str, Any]) -> bool:
-    if user.get("is_admin"):
-        return True
-    role = str(user.get("role_title") or "").lower()
-    return any(k in role for k in ("ceo", "chief", "vp"))
+    graph = get_graph(request)
+    config = {"configurable": {"thread_id": payload.thread_id}}
+    prev_snapshot = graph.get_state(config)
+    prev_values = prev_snapshot.values if prev_snapshot and prev_snapshot.values else {}
+    counts = (
+        len(prev_values.get("tool_events", [])),
+        len(prev_values.get("token_usage_log", [])),
+        len(prev_values.get("flow_steps", [])),
+    )
+    graph_input: dict[str, Any] = {
+        "messages": [HumanMessage(content=payload.message)],
+        "employee_id": current_user["employee_id"],
+    }
+    return graph, config, prev_values, counts, graph_input
 
 
 def _build_chat_response(
@@ -80,9 +78,7 @@ def _build_chat_response(
 ) -> ChatResponse:
     all_events = result.get("tool_events", [])
     new_events = all_events[prev_ev_count:]
-
-    all_steps = result.get("flow_steps", [])
-    new_steps = all_steps[prev_step_count:]
+    new_steps = result.get("flow_steps", [])[prev_step_count:]
 
     ai_msgs = [
         m for m in result.get("messages", [])
@@ -90,8 +86,7 @@ def _build_chat_response(
     ]
     reply_text = ai_msgs[-1].content if ai_msgs else "Done."
 
-    token_log = result.get("token_usage_log", [])
-    turn_tokens = token_log[prev_tok_count:]
+    turn_tokens = result.get("token_usage_log", [])[prev_tok_count:]
     p_sum = sum(x.get("prompt_tokens", 0) for x in turn_tokens)
     c_sum = sum(x.get("completion_tokens", 0) for x in turn_tokens)
     t_sum = sum(x.get("total_tokens", 0) for x in turn_tokens)
@@ -105,16 +100,11 @@ def _build_chat_response(
         completion_tokens=c_sum,
         total_tokens=t_sum,
     )
-
-    tools_used = list(
-        dict.fromkeys(ev["tool_name"] for ev in new_events if ev.get("tool_name"))
-    )
-
+    tools_used = list(dict.fromkeys(ev["tool_name"] for ev in new_events if ev.get("tool_name")))
     evidence_articles: list[dict[str, Any]] = []
     for ev in new_events:
         if ev.get("tool_name") == "knowledge_search":
-            arts = (ev.get("payload") or {}).get("articles") or []
-            evidence_articles.extend(arts)
+            evidence_articles.extend((ev.get("payload") or {}).get("articles") or [])
 
     return ChatResponse(
         thread_id=thread_id,
@@ -131,14 +121,19 @@ def _build_chat_response(
     )
 
 
+def _scoped_feedback_ids(current_user: dict[str, Any]) -> list[str] | None:
+    if is_org_wide_viewer(current_user):
+        return None
+    return get_team_employee_ids(current_user["employee_id"], include_self=True)
+
+
 @router.get("/sessions/{thread_id}", response_model=SessionStateResponse)
 def get_session_state(
     thread_id: str,
     request: Request,
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> SessionStateResponse:
-    """Hydrates saved conversation messages, tool events, and flow steps from LangGraph checkpoints."""
-    graph = _get_graph(request)
+    graph = get_graph(request)
     snapshot = graph.get_state({"configurable": {"thread_id": thread_id}})
     values = snapshot.values if snapshot and snapshot.values else {}
 
@@ -167,27 +162,9 @@ def chat_turn(
     request: Request,
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> ChatResponse:
-    """Executes one conversational turn against the compiled LangGraph workflow."""
-    if current_user.get("is_admin"):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Admin accounts are restricted to monitoring, tickets, and document polishing.",
-        )
-
-    graph = _get_graph(request)
-    config = {"configurable": {"thread_id": payload.thread_id}}
-
-    prev_snapshot = graph.get_state(config)
-    prev_values = prev_snapshot.values if prev_snapshot and prev_snapshot.values else {}
-    prev_ev_count = len(prev_values.get("tool_events", []))
-    prev_tok_count = len(prev_values.get("token_usage_log", []))
-    prev_step_count = len(prev_values.get("flow_steps", []))
-
-    graph_input: dict[str, Any] = {
-        "messages": [HumanMessage(content=payload.message)],
-        "employee_id": current_user["employee_id"],
-    }
-
+    graph, config, prev_values, (prev_ev, prev_tok, prev_step), graph_input = _prepare_chat_turn(
+        payload, request, current_user
+    )
     try:
         result = graph.invoke(graph_input, config=config)
     except Exception as exc:
@@ -219,9 +196,9 @@ def chat_turn(
         thread_id=payload.thread_id,
         user_message=payload.message,
         result=result,
-        prev_ev_count=prev_ev_count,
-        prev_tok_count=prev_tok_count,
-        prev_step_count=prev_step_count,
+        prev_ev_count=prev_ev,
+        prev_tok_count=prev_tok,
+        prev_step_count=prev_step,
     )
 
 
@@ -231,44 +208,19 @@ def chat_turn_stream(
     request: Request,
     current_user: dict[str, Any] = Depends(get_current_user),
 ):
-    """Streams LangGraph node transitions via NDJSON, finishing with the final ChatResponse payload."""
-    if current_user.get("is_admin"):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Admin accounts are restricted to monitoring, tickets, and document polishing.",
-        )
-
-    graph = _get_graph(request)
-    config = {"configurable": {"thread_id": payload.thread_id}}
-
-    prev_snapshot = graph.get_state(config)
-    prev_values = prev_snapshot.values if prev_snapshot and prev_snapshot.values else {}
-    prev_ev_count = len(prev_values.get("tool_events", []))
-    prev_tok_count = len(prev_values.get("token_usage_log", []))
-    prev_step_count = len(prev_values.get("flow_steps", []))
-
-    graph_input: dict[str, Any] = {
-        "messages": [HumanMessage(content=payload.message)],
-        "employee_id": current_user["employee_id"],
-    }
+    graph, config, _, (prev_ev, prev_tok, prev_step), graph_input = _prepare_chat_turn(
+        payload, request, current_user
+    )
 
     def _event_gen():
         yield json.dumps({"event": "start", "label": "Starting workflow"}) + "\n"
         try:
-            for chunk in graph.stream(
-                graph_input,
-                config=config,
-                stream_mode="updates",
-            ):
+            for chunk in graph.stream(graph_input, config=config, stream_mode="updates"):
                 if isinstance(chunk, dict):
                     for node_name, node_update in chunk.items():
                         label = NODE_LABELS.get(node_name, node_name.replace("_", " ").title())
-                        detail = ""
-                        if isinstance(node_update, dict):
-                            steps = node_update.get("flow_steps") or []
-                            if steps:
-                                last = steps[-1]
-                                detail = str(last.get("message") or last.get("detail") or "")
+                        steps = node_update.get("flow_steps") or [] if isinstance(node_update, dict) else []
+                        detail = str(steps[-1].get("message") or steps[-1].get("detail") or "") if steps else ""
                         yield json.dumps({
                             "event": "node",
                             "node": node_name,
@@ -282,20 +234,13 @@ def chat_turn_stream(
                 thread_id=payload.thread_id,
                 user_message=payload.message,
                 result=result,
-                prev_ev_count=prev_ev_count,
-                prev_tok_count=prev_tok_count,
-                prev_step_count=prev_step_count,
+                prev_ev_count=prev_ev,
+                prev_tok_count=prev_tok,
+                prev_step_count=prev_step,
             )
-            yield json.dumps({
-                "event": "completed",
-                "response": final_resp.model_dump(),
-            }) + "\n"
+            yield json.dumps({"event": "completed", "response": final_resp.model_dump()}) + "\n"
         except Exception as exc:
-            logger.error(
-                "Agent streaming failed",
-                extra={"thread_id": payload.thread_id, "error": str(exc)},
-                exc_info=True,
-            )
+            logger.error("Agent streaming failed", extra={"thread_id": payload.thread_id, "error": str(exc)}, exc_info=True)
             yield json.dumps({"event": "error", "error": str(exc)}) + "\n"
 
     return StreamingResponse(_event_gen(), media_type="application/x-ndjson")
@@ -306,7 +251,6 @@ def submit_chat_feedback(
     payload: FeedbackRequest,
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """Persist thumbs-up (1) or thumbs-down (-1) feedback for an assistant turn."""
     return save_message_feedback(
         thread_id=payload.thread_id,
         message_index=payload.message_index,
@@ -326,22 +270,16 @@ def get_chat_feedback(
     limit: int = Query(default=100, ge=1, le=500),
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """Manager/admin endpoint to inspect feedback scoped to org (Admin/CEO) or reporting team."""
-    if not _is_manager_or_admin(current_user):
+    if not is_manager_or_admin(current_user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Only Managers or Admins can view chat feedback.",
         )
-
-    allowed_ids: list[str] | None = None
-    if not _is_org_wide_viewer(current_user):
-        allowed_ids = get_team_employee_ids(current_user["employee_id"], include_self=True)
-
     return {
         "items": list_feedback(
             rating=rating,
             only_unpromoted=only_unpromoted,
-            employee_ids=allowed_ids,
+            employee_ids=_scoped_feedback_ids(current_user),
             limit=limit,
         )
     }
@@ -352,30 +290,22 @@ def promote_chat_feedback(
     feedback_id: int,
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """Promote a disliked feedback item into the backend/src/evals/ benchmark dataset (Manager/Admin scoped)."""
-    if not _is_manager_or_admin(current_user):
+    if not is_manager_or_admin(current_user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Only Managers or Admins can promote feedback to evals.",
         )
 
-    allowed_ids: list[str] | None = None
-    if not _is_org_wide_viewer(current_user):
-        allowed_ids = get_team_employee_ids(current_user["employee_id"], include_self=True)
-
-    # Fetch within RBAC scope to confirm existence & permission
-    items = list_feedback(employee_ids=allowed_ids, limit=500)
+    items = list_feedback(employee_ids=_scoped_feedback_ids(current_user), limit=500)
     target = next((x for x in items if x.get("feedback_id") == feedback_id), None)
     if not target:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Feedback item not found or outside your team scope.",
         )
-
     if target.get("promoted_to_eval"):
         return {"promoted": True, "feedback_id": feedback_id, "already_promoted": True}
 
-    # chat_router.py is at <project_root>/backend/api/chat_router.py
     backend_root = Path(__file__).resolve().parents[1]
     eval_path = backend_root / "evals" / "promoted_feedback_evals.jsonl"
     eval_path.parent.mkdir(parents=True, exist_ok=True)
@@ -394,8 +324,4 @@ def promote_chat_feedback(
         f.write(json.dumps(eval_case) + "\n")
 
     mark_feedback_promoted(feedback_id)
-    return {
-        "promoted": True,
-        "feedback_id": feedback_id,
-        "eval_file": str(eval_path),
-    }
+    return {"promoted": True, "feedback_id": feedback_id, "eval_file": str(eval_path)}
